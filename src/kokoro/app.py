@@ -1,0 +1,103 @@
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from kokoro.auth import AuthProvider, ClerkAuthProvider, EnvAuthProvider
+from kokoro.config import AuthProviderName, Settings, StoreBackend, get_settings
+from kokoro.embeddings import EmbeddingProvider, LocalHashEmbeddingProvider, OpenAIEmbeddingProvider
+from kokoro.ingest import ManualIngestionAdapter
+from kokoro.llm import ExtractiveLLMProvider, GroqLLMProvider, LLMProvider
+from kokoro.memory import MemoryUpdateLoop
+from kokoro.privacy import PrivacyRouter
+from kokoro.retrieval import RetrievalOrchestrator
+from kokoro.service import KokoroService
+from kokoro.stores import GraphStore, InMemoryGraphStore, Neo4jGraphStore
+from kokoro.stores.vector import LocalVectorBackend, PineconeBackend, VectorBackend
+
+
+@dataclass
+class AppContainer:
+    settings: Settings
+    auth_provider: AuthProvider
+    graph: GraphStore
+    hosted_vectors: VectorBackend
+    local_vectors: VectorBackend
+    hosted_embedder: EmbeddingProvider
+    local_embedder: EmbeddingProvider
+    llm: LLMProvider
+    privacy_router: PrivacyRouter
+    retrieval: RetrievalOrchestrator
+    update_loop: MemoryUpdateLoop
+    service: KokoroService
+
+
+def build_container(settings: Settings | None = None) -> AppContainer:
+    resolved = settings or get_settings()
+    auth_provider: AuthProvider
+    if resolved.kokoro_auth_provider == AuthProviderName.CLERK:
+        auth_provider = ClerkAuthProvider(resolved)
+    else:
+        auth_provider = EnvAuthProvider(resolved)
+
+    graph: GraphStore
+    if resolved.kokoro_store_backend == StoreBackend.NEO4J:
+        graph = Neo4jGraphStore(resolved)
+    else:
+        graph = InMemoryGraphStore()
+
+    hosted_vectors: VectorBackend
+    try:
+        hosted_vectors = PineconeBackend(resolved)
+    except ValueError:
+        hosted_vectors = LocalVectorBackend()
+
+    local_vectors = LocalVectorBackend()
+
+    try:
+        hosted_embedder: EmbeddingProvider = OpenAIEmbeddingProvider(resolved)
+    except ValueError:
+        hosted_embedder = LocalHashEmbeddingProvider(resolved.openai_embedding_dimensions)
+    local_embedder = LocalHashEmbeddingProvider(resolved.openai_embedding_dimensions)
+
+    try:
+        llm: LLMProvider = GroqLLMProvider(resolved)
+    except ValueError:
+        llm = ExtractiveLLMProvider()
+
+    privacy_router = PrivacyRouter(resolved)
+    retrieval = RetrievalOrchestrator(
+        graph=graph,
+        hosted_vectors=hosted_vectors,
+        local_vectors=local_vectors,
+        hosted_embedder=hosted_embedder,
+        local_embedder=local_embedder,
+        llm=llm,
+        privacy_router=privacy_router,
+    )
+    update_loop = MemoryUpdateLoop(graph)
+    service = KokoroService(
+        auth_provider=auth_provider,
+        graph=graph,
+        hosted_vectors=hosted_vectors,
+        local_vectors=local_vectors,
+        hosted_embedder=hosted_embedder,
+        local_embedder=local_embedder,
+        privacy_router=privacy_router,
+        retrieval=retrieval,
+        update_loop=update_loop,
+        ingestion_adapter=ManualIngestionAdapter(),
+    )
+    return AppContainer(
+        settings=resolved,
+        auth_provider=auth_provider,
+        graph=graph,
+        hosted_vectors=hosted_vectors,
+        local_vectors=local_vectors,
+        hosted_embedder=hosted_embedder,
+        local_embedder=local_embedder,
+        llm=llm,
+        privacy_router=privacy_router,
+        retrieval=retrieval,
+        update_loop=update_loop,
+        service=service,
+    )

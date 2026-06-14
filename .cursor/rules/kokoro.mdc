@@ -1,0 +1,8 @@
+---
+description: Use Kokoro context memory
+alwaysApply: true
+---
+
+Load `kokoro://context/bootstrap` before drafting or planning with personal context.
+For people, companies, trackers, relationships, current status, and next actions, query Kokoro before broad file search.
+Respect Kokoro privacy tiers and never externalize private, sensitive, gated, or archived memory unless the tool response explicitly permits it.

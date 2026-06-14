@@ -1,0 +1,3 @@
+[mcp_servers.kokoro]
+url = "https://<cloud-run-url>/mcp"
+bearer_token_env_var = "KOKORO_MCP_TOKEN"

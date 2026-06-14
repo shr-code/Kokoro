@@ -1,0 +1,4 @@
+[mcp_servers.kokoro]
+command = "python3"
+args = ["-m", "kokoro.server", "--transport", "stdio"]
+env = { KOKORO_ENV = "local", KOKORO_AUTH_PROVIDER = "env" }

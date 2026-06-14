@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "kokoro": {
+      "url": "https://<cloud-run-url>/mcp",
+      "headers": {
+        "Authorization": "Bearer ${KOKORO_MCP_TOKEN}"
+      }
+    }
+  }
+}

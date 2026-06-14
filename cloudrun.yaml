@@ -1,0 +1,24 @@
+apiVersion: serving.knative.dev/v1
+kind: Service
+metadata:
+  name: kokoro
+spec:
+  template:
+    metadata:
+      annotations:
+        autoscaling.knative.dev/minScale: "0"
+    spec:
+      serviceAccountName: kokoro-runtime
+      containers:
+        - image: REGION-docker.pkg.dev/PROJECT/kokoro/kokoro:latest
+          env:
+            - name: KOKORO_TRANSPORT
+              value: streamable-http
+            - name: KOKORO_AUTH_PROVIDER
+              value: clerk
+            - name: KOKORO_STORE_BACKEND
+              value: neo4j
+            - name: KOKORO_PRIVATE_VECTOR_STRATEGY
+              value: graph_only
+          ports:
+            - containerPort: 8000
