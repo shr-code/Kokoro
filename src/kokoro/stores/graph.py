@@ -196,9 +196,14 @@ class InMemoryGraphStore(GraphStore):
                 continue
             results.append(deepcopy(item))
         results.sort(
-            key=lambda item: (item.metadata.updated, item.metadata.reinforcement_score),
+            key=lambda item: (
+                _query_score(query, item),
+                item.metadata.updated,
+                item.metadata.reinforcement_score,
+            ),
             reverse=True,
         )
+        results = _trim_by_query_score(query, results)
         return results[: filters.limit]
 
     async def get_entity(self, auth: AuthContext, entity_id: str) -> Entity | None:
@@ -313,13 +318,80 @@ def _matches_filters(item: MemoryItem, filters: RetrievalFilters) -> bool:
 
 def _query_matches_item(query: str, item: MemoryItem) -> bool:
     lowered = query.lower()
-    haystack = " ".join([item.content, *item.metadata.tags, item.metadata.type]).lower()
+    haystack = _search_haystack(item)
     if lowered in haystack:
         return True
-    tokens = {_clean_token(token) for token in lowered.split() if len(token) > 2}
-    haystack_tokens = {_clean_token(token) for token in haystack.split() if len(token) > 2}
+    tokens = _query_tokens(lowered)
+    haystack_tokens = _query_tokens(haystack)
     return bool(tokens.intersection(haystack_tokens))
 
 
+def _query_score(query: str | None, item: MemoryItem) -> int:
+    if not query:
+        return 0
+    lowered = query.lower()
+    haystack = _search_haystack(item)
+    score = 10 if lowered in haystack else 0
+    tokens = _query_tokens(lowered)
+    haystack_tokens = _query_tokens(haystack)
+    score += 2 * len(tokens.intersection(haystack_tokens))
+    tag_tokens = _query_tokens(" ".join(item.metadata.tags))
+    score += 3 * len(tokens.intersection(tag_tokens))
+    return score
+
+
+def _trim_by_query_score(query: str | None, items: list[MemoryItem]) -> list[MemoryItem]:
+    if not query or not items:
+        return items
+    top_score = _query_score(query, items[0])
+    if top_score < 6:
+        return items
+    cutoff = max(4, top_score // 2)
+    return [item for item in items if _query_score(query, item) >= cutoff]
+
+
+def _search_haystack(item: MemoryItem) -> str:
+    metadata = item.metadata
+    parts = [
+        item.id,
+        item.content,
+        metadata.type,
+        metadata.category or "",
+        *metadata.tags,
+        *metadata.entity_ids,
+    ]
+    return " ".join(parts).lower()
+
+
+def _query_tokens(value: str) -> set[str]:
+    tokens: set[str] = set()
+    for raw_token in value.split():
+        token = _clean_token(raw_token)
+        if len(token) <= 2:
+            continue
+        tokens.update(_expand_token(token))
+    return tokens
+
+
 def _clean_token(token: str) -> str:
-    return token.strip("?:,.!").lower()
+    return token.strip("?:,.!'-_").lower()
+
+
+def _expand_token(token: str) -> set[str]:
+    aliases = {
+        "fav": {"fav", "favorite", "favourite"},
+        "favorite": {"fav", "favorite", "favourite"},
+        "favourite": {"fav", "favorite", "favourite"},
+        "food": {"food", "foods", "veggie", "vegetable", "vegetables"},
+        "foods": {"food", "foods", "veggie", "vegetable", "vegetables"},
+        "veggie": {"food", "foods", "veggie", "vegetable", "vegetables"},
+        "vegetable": {"food", "foods", "veggie", "vegetable", "vegetables"},
+        "vegetables": {"food", "foods", "veggie", "vegetable", "vegetables"},
+        "prefer": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "prefers": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "preferred": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "preference": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "likes": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "like": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+    }
+    return aliases.get(token, {token})

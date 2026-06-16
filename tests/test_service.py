@@ -189,3 +189,72 @@ async def test_query_auto_uses_graph_for_pipeline_questions(container) -> None:
 
     assert result.mode == "graph"
     assert result.items[0].id == "pipeline"
+
+
+@pytest.mark.asyncio
+async def test_query_auto_uses_graph_for_favorite_people(container) -> None:
+    auth = await container.service.auth()
+    await container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content="Shraddha's favorite people include Sachin and Kalyani Bhanware.",
+            metadata=KokoroMetadata(
+                id="favorite-people",
+                type="personal_fact",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+                entity_ids=["shraddha-choudhary", "sachin", "kalyani-bhanware"],
+                tags=["favorite_people"],
+            ),
+        ),
+    )
+
+    result = await container.service.query_context(
+        auth,
+        "who are Shraddha's favourite people?",
+        RetrievalFilters(include_private=True),
+    )
+
+    assert result.mode == "graph"
+    assert result.items[0].id == "favorite-people"
+    assert result.synthesized_with_hosted_llm is False
+
+
+@pytest.mark.asyncio
+async def test_query_auto_uses_graph_for_favorite_food(container) -> None:
+    auth = await container.service.auth()
+    await container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content="Shraddha Choudhary's favorite foods include peas.",
+            metadata=KokoroMetadata(
+                id="favorite-foods",
+                type="personal_fact",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+                entity_ids=["shraddha-choudhary", "peas"],
+            ),
+        ),
+    )
+    await container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content="Shraddha Choudhary works on Python and Angular projects.",
+            metadata=KokoroMetadata(
+                id="career-summary",
+                type="profile",
+                entity_ids=["shraddha-choudhary"],
+            ),
+        ),
+    )
+
+    result = await container.service.query_context(
+        auth,
+        "what is Shraddha's fav veggie?",
+        RetrievalFilters(include_private=True),
+    )
+
+    assert result.mode == "graph"
+    assert result.items[0].id == "favorite-foods"
+    assert "career-summary" not in {item.id for item in result.items}
+    assert result.synthesized_with_hosted_llm is False

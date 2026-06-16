@@ -17,7 +17,13 @@ from kokoro.models import (
     RelationshipTriple,
     RetrievalFilters,
 )
-from kokoro.stores.graph import InMemoryGraphStore
+from kokoro.stores.graph import (
+    InMemoryGraphStore,
+    _matches_filters,
+    _query_matches_item,
+    _query_score,
+    _trim_by_query_score,
+)
 
 
 class Neo4jGraphStore(InMemoryGraphStore):
@@ -60,7 +66,9 @@ class Neo4jGraphStore(InMemoryGraphStore):
         MERGE (p:Profile {tenant_id: $tenant_id, user_id: $user_id})
         SET p.data = $data, p.updated_at = datetime()
         """
-        await self._run(query, {**_auth_params(auth), "data": json.dumps(profile.model_dump(mode="json"))})
+        await self._run(
+            query, {**_auth_params(auth), "data": json.dumps(profile.model_dump(mode="json"))}
+        )
         return profile
 
     async def upsert_item(self, auth: AuthContext, item: MemoryItem) -> MemoryItem:
@@ -151,7 +159,11 @@ class Neo4jGraphStore(InMemoryGraphStore):
         """
         await self._run(
             query,
-            {**_auth_params(auth), "id": stored.id, "data": json.dumps(stored.model_dump(mode="json"))},
+            {
+                **_auth_params(auth),
+                "id": stored.id,
+                "data": json.dumps(stored.model_dump(mode="json")),
+            },
         )
         return stored
 
@@ -163,18 +175,91 @@ class Neo4jGraphStore(InMemoryGraphStore):
     async def search_items(
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> list[MemoryItem]:
-        # Keep search semantics aligned with the fake until full Cypher ranking is needed.
-        if not self._items.get((auth.tenant_id, auth.user_id)):
-            return []
-        return await super().search_items(auth, query, filters)
+        cypher = """
+        MATCH (f:Fact {tenant_id: $tenant_id, user_id: $user_id})
+        RETURN f.id AS id, f.content AS content, f.metadata AS metadata
+        """
+        rows = await self._run(cypher, _auth_params(auth))
+        results: list[MemoryItem] = []
+        for row in rows:
+            item = _memory_item_from_row(row)
+            if not _matches_filters(item, filters):
+                continue
+            if query and not _query_matches_item(query, item):
+                continue
+            results.append(item)
+        results.sort(
+            key=lambda item: (
+                _query_score(query, item),
+                item.metadata.updated,
+                item.metadata.reinforcement_score,
+            ),
+            reverse=True,
+        )
+        results = _trim_by_query_score(query, results)
+        return results[: filters.limit]
 
     async def get_entity(self, auth: AuthContext, entity_id: str) -> Entity | None:
-        return await super().get_entity(auth, entity_id)
+        query = """
+        MATCH (e:Entity {tenant_id: $tenant_id, user_id: $user_id, id: $entity_id})
+        OPTIONAL MATCH (e)-[:HAS_FACT]->(f:Fact {tenant_id: $tenant_id, user_id: $user_id})
+        RETURN e.id AS id, collect({
+            id: f.id,
+            content: f.content,
+            metadata: f.metadata
+        }) AS facts
+        """
+        rows = await self._run(query, {**_auth_params(auth), "entity_id": entity_id})
+        if not rows:
+            return None
+        facts = [
+            _memory_item_from_row(row)
+            for row in rows[0].get("facts", [])
+            if row.get("id") is not None
+        ]
+        relationships = await self.get_related(auth, entity_id, depth=1)
+        source_refs = sorted(
+            {source_ref for fact in facts for source_ref in fact.metadata.source_refs}
+        )
+        return Entity(
+            id=entity_id,
+            name=entity_id,
+            facts=facts,
+            relationships=relationships,
+            source_refs=source_refs,
+            confidence=facts[0].metadata.confidence if facts else "inferred",
+            privacy=facts[0].metadata.privacy if facts else "internal",
+        )
 
     async def get_related(
         self, auth: AuthContext, entity_id: str, depth: int
     ) -> list[RelationshipTriple]:
-        return await super().get_related(auth, entity_id, depth)
+        depth = max(1, min(depth, 4))
+        query = f"""
+        MATCH path=(e:Entity {{tenant_id: $tenant_id, user_id: $user_id, id: $entity_id}})
+            -[rels*1..{depth}]-
+            (n:Entity {{tenant_id: $tenant_id, user_id: $user_id}})
+        WHERE all(node IN nodes(path) WHERE node:Entity
+            AND node.tenant_id = $tenant_id
+            AND node.user_id = $user_id)
+        UNWIND rels AS r
+        WITH DISTINCT startNode(r) AS source, type(r) AS relationship,
+            endNode(r) AS target, r.properties AS properties
+        RETURN source.id AS source_id,
+            relationship,
+            target.id AS target_id,
+            properties
+        """
+        rows = await self._run(query, {**_auth_params(auth), "entity_id": entity_id})
+        return [
+            RelationshipTriple(
+                source_id=row["source_id"],
+                relationship=row["relationship"],
+                target_id=row["target_id"],
+                properties=_json_object(row.get("properties")),
+            )
+            for row in rows
+        ]
 
     async def _run(self, query: str, params: dict[str, Any]) -> list[dict[str, Any]]:
         records, _, _ = await self._driver.execute_query(
@@ -192,3 +277,17 @@ def _auth_params(auth: AuthContext) -> dict[str, str]:
 def _safe_relationship(value: str) -> str:
     cleaned = "".join(char.upper() if char.isalnum() else "_" for char in value)
     return cleaned.strip("_") or "RELATED_TO"
+
+
+def _memory_item_from_row(row: dict[str, Any]) -> MemoryItem:
+    metadata = row["metadata"]
+    if isinstance(metadata, str):
+        metadata = json.loads(metadata)
+    return MemoryItem(id=row["id"], content=row["content"], metadata=metadata)
+
+
+def _json_object(value: Any) -> dict[str, Any]:
+    if isinstance(value, str):
+        parsed = json.loads(value)
+        return parsed if isinstance(parsed, dict) else {}
+    return value if isinstance(value, dict) else {}
