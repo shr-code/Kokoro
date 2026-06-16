@@ -1,11 +1,13 @@
 {
   "mcpServers": {
     "kokoro": {
-      "command": "python3",
+      "command": "/Users/sachin/Documents/workspace/Kokoro/.venv/bin/python",
       "args": ["-m", "kokoro.server", "--transport", "stdio"],
       "env": {
         "KOKORO_ENV": "local",
-        "KOKORO_AUTH_PROVIDER": "env"
+        "KOKORO_AUTH_PROVIDER": "env",
+        "KOKORO_STORE_BACKEND": "neo4j",
+        "KOKORO_PRIVATE_VECTOR_STRATEGY": "graph_only"
       }
     }
   }
