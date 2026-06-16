@@ -63,13 +63,18 @@ class RetrievalOrchestrator:
         hosted_safe = all(
             self._privacy_router.can_send_to_hosted_llm(item.metadata) for item in items
         )
-        answer = await self._llm.synthesize(query, items, triples)
+        use_hosted_llm = hosted_safe and bool(items)
+        answer = (
+            await self._llm.synthesize(query, items, triples)
+            if use_hosted_llm
+            else _extractive_synthesis(items, triples)
+        )
         return QueryResult(
             mode=selected_mode,
             answer=answer,
             items=items,
             triples=triples,
-            synthesized_with_hosted_llm=hosted_safe and bool(items),
+            synthesized_with_hosted_llm=use_hosted_llm,
         )
 
     async def _semantic(
@@ -144,3 +149,14 @@ def _dedupe_items(items: list[MemoryItem]) -> list[MemoryItem]:
         seen.add(item.id)
         deduped.append(item)
     return deduped
+
+
+def _extractive_synthesis(items: list[MemoryItem], triples: list[RelationshipTriple]) -> str:
+    if not items and not triples:
+        return "No matching Kokoro context was found."
+    snippets = [item.content.strip() for item in items[:5]]
+    graph = [
+        f"{triple.source_id} -[{triple.relationship}]-> {triple.target_id}"
+        for triple in triples[:5]
+    ]
+    return "\n".join(part for part in [*snippets, *graph] if part)

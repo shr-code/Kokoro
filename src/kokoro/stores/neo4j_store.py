@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from neo4j import AsyncDriver, AsyncGraphDatabase
@@ -48,7 +49,10 @@ class Neo4jGraphStore(InMemoryGraphStore):
         rows = await self._run(query, _auth_params(auth))
         if not rows:
             return None
-        return Profile.model_validate(rows[0]["data"])
+        data = rows[0]["data"]
+        if isinstance(data, str):
+            data = json.loads(data)
+        return Profile.model_validate(data)
 
     async def save_profile(self, auth: AuthContext, answers: OnboardingAnswers) -> Profile:
         profile = await super().save_profile(auth, answers)
@@ -56,35 +60,39 @@ class Neo4jGraphStore(InMemoryGraphStore):
         MERGE (p:Profile {tenant_id: $tenant_id, user_id: $user_id})
         SET p.data = $data, p.updated_at = datetime()
         """
-        await self._run(query, {**_auth_params(auth), "data": profile.model_dump(mode="json")})
+        await self._run(query, {**_auth_params(auth), "data": json.dumps(profile.model_dump(mode="json"))})
         return profile
 
     async def upsert_item(self, auth: AuthContext, item: MemoryItem) -> MemoryItem:
         stored = await super().upsert_item(auth, item)
-        query = """
+        fact_query = """
         MERGE (f:Fact {tenant_id: $tenant_id, user_id: $user_id, id: $id})
         SET f.content = $content,
             f.metadata = $metadata,
             f.version = $version,
             f.version_status = $version_status,
             f.updated_at = datetime()
-        WITH f
-        UNWIND $entity_ids AS entity_id
-        MERGE (e:Entity {tenant_id: $tenant_id, user_id: $user_id, id: entity_id})
-        MERGE (e)-[:HAS_FACT]->(f)
         """
-        await self._run(
-            query,
-            {
-                **_auth_params(auth),
-                "id": stored.id,
-                "content": stored.content,
-                "metadata": stored.metadata.model_dump(mode="json"),
-                "version": stored.metadata.version,
-                "version_status": stored.metadata.version_status,
-                "entity_ids": stored.metadata.entity_ids,
-            },
-        )
+        params = {
+            **_auth_params(auth),
+            "id": stored.id,
+            "content": stored.content,
+            "metadata": json.dumps(stored.metadata.model_dump(mode="json")),
+            "version": stored.metadata.version,
+            "version_status": stored.metadata.version_status,
+        }
+        await self._run(fact_query, params)
+        if stored.metadata.entity_ids:
+            link_query = """
+            MATCH (f:Fact {tenant_id: $tenant_id, user_id: $user_id, id: $id})
+            UNWIND $entity_ids AS entity_id
+            MERGE (e:Entity {tenant_id: $tenant_id, user_id: $user_id, id: entity_id})
+            MERGE (e)-[:HAS_FACT]->(f)
+            """
+            await self._run(
+                link_query,
+                {**_auth_params(auth), "id": stored.id, "entity_ids": stored.metadata.entity_ids},
+            )
         return stored
 
     async def update_item(
@@ -107,6 +115,8 @@ class Neo4jGraphStore(InMemoryGraphStore):
         if not rows:
             return None
         metadata = rows[0]["metadata"]
+        if isinstance(metadata, str):
+            metadata = json.loads(metadata)
         return MemoryItem(id=item_id, content=rows[0]["content"], metadata=metadata)
 
     async def delete_item(self, auth: AuthContext, item_id: str) -> bool:
@@ -129,7 +139,9 @@ class Neo4jGraphStore(InMemoryGraphStore):
             MERGE (a)-[r:{relationship}]->(b)
             SET r.properties = $properties
             """
-            await self._run(query, {**_auth_params(auth), **triple.model_dump(mode="json")})
+            params = triple.model_dump(mode="json")
+            params["properties"] = json.dumps(params.get("properties") or {})
+            await self._run(query, {**_auth_params(auth), **params})
 
     async def store_proposal(self, auth: AuthContext, proposal: MemoryProposal) -> MemoryProposal:
         stored = await super().store_proposal(auth, proposal)
@@ -139,7 +151,7 @@ class Neo4jGraphStore(InMemoryGraphStore):
         """
         await self._run(
             query,
-            {**_auth_params(auth), "id": stored.id, "data": stored.model_dump(mode="json")},
+            {**_auth_params(auth), "id": stored.id, "data": json.dumps(stored.model_dump(mode="json"))},
         )
         return stored
 

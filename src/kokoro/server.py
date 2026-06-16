@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Awaitable, Callable
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
@@ -23,7 +23,10 @@ from kokoro.models import (
     UpdateContextRequest,
 )
 
-FastContext = Context[Any, Any, Any]
+if TYPE_CHECKING:
+    FastContext = Context[Any, Any, Any]
+else:
+    FastContext = Context
 TransportName = Literal["stdio", "sse", "streamable-http"]
 
 
@@ -246,24 +249,29 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
         """Hard-delete an item from graph and vector backends."""
         return await authed(ctx, lambda auth: service.delete_context(auth, id, reason))
 
-    @mcp.resource("kokoro://profile/universal")
-    async def profile_resource(ctx: FastContext) -> str:
+    def require_resource_name(actual: str, expected: str) -> None:
+        if actual != expected:
+            raise ValueError(f"Unknown Kokoro resource: {actual}")
+
+    @mcp.resource("kokoro://profile/{name}")
+    async def profile_resource(ctx: FastContext, name: str) -> str:
+        require_resource_name(name, "universal")
         return str(await get_profile(ctx))
 
-    @mcp.resource("kokoro://memory/confirmed")
-    async def confirmed_resource(ctx: FastContext) -> str:
-        return str(await search_memory(ctx, None, {"confidence": "confirmed"}))
+    @mcp.resource("kokoro://memory/{status}")
+    async def memory_resource(ctx: FastContext, status: str) -> str:
+        if status not in {"confirmed", "unresolved"}:
+            raise ValueError(f"Unknown Kokoro memory resource: {status}")
+        return str(await search_memory(ctx, None, {"confidence": status}))
 
-    @mcp.resource("kokoro://memory/unresolved")
-    async def unresolved_resource(ctx: FastContext) -> str:
-        return str(await search_memory(ctx, None, {"confidence": "unresolved"}))
-
-    @mcp.resource("kokoro://graph/relationships")
-    async def relationships_resource(ctx: FastContext) -> str:
+    @mcp.resource("kokoro://graph/{name}")
+    async def relationships_resource(ctx: FastContext, name: str) -> str:
+        require_resource_name(name, "relationships")
         return str(await search_memory(ctx, None, {"type": "tracker"}))
 
-    @mcp.resource("kokoro://context/bootstrap")
-    async def bootstrap_resource(ctx: FastContext) -> str:
+    @mcp.resource("kokoro://context/{name}")
+    async def bootstrap_resource(ctx: FastContext, name: str) -> str:
+        require_resource_name(name, "bootstrap")
         return str(await export_context_pack(ctx, "generic"))
 
     return mcp

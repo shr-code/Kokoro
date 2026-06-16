@@ -37,7 +37,11 @@ class PineconeBackend(VectorBackend):
                 {
                     "id": record.id,
                     "values": record.values,
-                    "metadata": {**record.metadata, "content": record.content},
+                    "metadata": {
+                        k: v
+                        for k, v in {**record.metadata, "content": record.content}.items()
+                        if v is not None
+                    },
                 }
             ],
             namespace=ns,
