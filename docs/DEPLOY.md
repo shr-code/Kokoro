@@ -23,7 +23,7 @@ Required GCP components:
 
 Do not add GCS, Pub/Sub, Cloud Tasks, Firestore, Cloud SQL, or an app database for v1.
 
-Example:
+Use `docs/CLOUD_RUN_DEPLOYMENT.md` for the full deployment runbook. Minimal example:
 
 ```bash
 gcloud artifacts repositories create kokoro --repository-format=docker --location=REGION
@@ -32,10 +32,11 @@ gcloud run deploy kokoro \
   --image REGION-docker.pkg.dev/PROJECT/kokoro/kokoro:latest \
   --region REGION \
   --service-account kokoro-runtime@PROJECT.iam.gserviceaccount.com \
-  --set-env-vars KOKORO_TRANSPORT=streamable-http,KOKORO_AUTH_PROVIDER=clerk,KOKORO_STORE_BACKEND=neo4j,KOKORO_PRIVATE_VECTOR_STRATEGY=graph_only
+  --allow-unauthenticated \
+  --set-env-vars KOKORO_TRANSPORT=streamable-http,KOKORO_AUTH_PROVIDER=clerk,KOKORO_STORE_BACKEND=neo4j,KOKORO_PRIVATE_VECTOR_STRATEGY=hosted
 ```
 
-Inject Clerk, Neo4j, Pinecone, OpenAI, and Groq credentials from Secret Manager. Configure Cloud Run to require authenticated access at the platform edge where appropriate.
+Inject Clerk, Neo4j, Pinecone, OpenAI, and Groq credentials from Secret Manager. For MCP clients that cannot use Google IAM, expose Cloud Run with `--allow-unauthenticated` and rely on Kokoro's Clerk bearer-token validation.
 
 ## AWS Mapping
 

@@ -19,6 +19,8 @@ spec:
             - name: KOKORO_STORE_BACKEND
               value: neo4j
             - name: KOKORO_PRIVATE_VECTOR_STRATEGY
-              value: graph_only
+              value: hosted
+            - name: KOKORO_PUBLIC_URL
+              value: https://<cloud-run-url>
           ports:
             - containerPort: 8000

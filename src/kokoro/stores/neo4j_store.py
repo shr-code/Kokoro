@@ -175,6 +175,12 @@ class Neo4jGraphStore(InMemoryGraphStore):
     async def search_items(
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> list[MemoryItem]:
+        items, _total = await self.list_items(auth, query, filters)
+        return items
+
+    async def list_items(
+        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+    ) -> tuple[list[MemoryItem], int]:
         cypher = """
         MATCH (f:Fact {tenant_id: $tenant_id, user_id: $user_id})
         RETURN f.id AS id, f.content AS content, f.metadata AS metadata
@@ -197,7 +203,10 @@ class Neo4jGraphStore(InMemoryGraphStore):
             reverse=True,
         )
         results = _trim_by_query_score(query, results)
-        return results[: filters.limit]
+        total = len(results)
+        start = filters.offset
+        end = start + filters.limit
+        return results[start:end], total
 
     async def get_entity(self, auth: AuthContext, entity_id: str) -> Entity | None:
         query = """

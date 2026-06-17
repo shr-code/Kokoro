@@ -200,6 +200,7 @@ class RetrievalFilters(BaseModel):
     memory_role: MemoryRole | None = None
     tags: list[str] = Field(default_factory=list)
     limit: int = Field(default=8, ge=1, le=50)
+    offset: int = Field(default=0, ge=0)
     include_private: bool = False
     include_archived: bool = False
 

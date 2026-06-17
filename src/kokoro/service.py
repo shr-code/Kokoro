@@ -18,6 +18,7 @@ from kokoro.models import (
     MemoryRole,
     OnboardingAnswers,
     OnboardingQuestion,
+    Privacy,
     QueryMode,
     QueryResult,
     RetrievalFilters,
@@ -100,7 +101,8 @@ class KokoroService:
         )
 
     async def store_context(self, auth: AuthContext, request: StoreContextRequest) -> ToolResult:
-        item = MemoryItem.create(request.content, request.metadata)
+        metadata = _normalize_metadata(request.content, request.metadata)
+        item = MemoryItem.create(request.content, metadata)
         stored = await self._graph.upsert_item(auth, item)
         vector_status = await self._index_item(auth, stored)
         return ToolResult(
@@ -145,6 +147,7 @@ class KokoroService:
     async def search_memory(
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> ToolResult:
+        filters = _effective_graph_filters(auth, filters)
         items = [
             item
             for item in await self._graph.search_items(auth, query, filters)
@@ -153,6 +156,28 @@ class KokoroService:
         return ToolResult(
             message="memory search complete",
             data={"items": [item.model_dump(mode="json") for item in items]},
+        )
+
+    async def list_memory(
+        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+    ) -> ToolResult:
+        filters = _effective_graph_filters(auth, filters)
+        items, total = await self._graph.list_items(auth, query, filters)
+        visible = [
+            item
+            for item in items
+            if self._privacy_router.can_retrieve(auth, item.metadata, filters.include_private)
+        ]
+        next_offset = filters.offset + len(items)
+        return ToolResult(
+            message="memory page loaded",
+            data={
+                "items": [item.model_dump(mode="json") for item in visible],
+                "total": total,
+                "offset": filters.offset,
+                "limit": filters.limit,
+                "next_offset": next_offset if next_offset < total else None,
+            },
         )
 
     async def get_entity(self, auth: AuthContext, entity_id: str) -> ToolResult:
@@ -236,6 +261,58 @@ class KokoroService:
             data={"id": item_id, "reason": reason},
         )
 
+    async def reindex_vectors(
+        self,
+        auth: AuthContext,
+        query: str | None = None,
+        filters: RetrievalFilters | None = None,
+        dry_run: bool = True,
+        confirm_hosted_private: bool = False,
+    ) -> ToolResult:
+        scan_filters = filters or RetrievalFilters(include_private=True, limit=50)
+        scan_filters = _effective_graph_filters(auth, scan_filters)
+        counts: dict[str, int] = {}
+        indexed_ids: list[str] = []
+        offset = scan_filters.offset
+        total = 0
+        while True:
+            page_filters = scan_filters.model_copy(update={"offset": offset})
+            items, total = await self._graph.list_items(auth, query, page_filters)
+            if not items:
+                break
+            for item in items:
+                if not self._privacy_router.can_retrieve(
+                    auth, item.metadata, page_filters.include_private
+                ):
+                    continue
+                decision = self._privacy_router.route_write(item.metadata)
+                if (
+                    _is_private_tier(item.metadata)
+                    and decision.destination == RouteDestination.HOSTED
+                    and not confirm_hosted_private
+                ):
+                    raise ValueError(
+                        "Refusing hosted private reindex without confirm_hosted_private=True"
+                    )
+                counts[decision.destination] = counts.get(decision.destination, 0) + 1
+                if not dry_run:
+                    await self._hosted_vectors.delete(auth, item.id)
+                    await self._local_vectors.delete(auth, item.id)
+                    await self._index_item(auth, item)
+                    indexed_ids.append(item.id)
+            offset += len(items)
+            if offset >= total:
+                break
+        return ToolResult(
+            message="vector reindex dry run complete" if dry_run else "vector reindex complete",
+            data={
+                "dry_run": dry_run,
+                "total_scanned": total,
+                "counts_by_destination": counts,
+                "indexed_ids": indexed_ids,
+            },
+        )
+
     async def _index_item(self, auth: AuthContext, item: MemoryItem) -> dict[str, str]:
         decision = self._privacy_router.route_write(item.metadata)
         if decision.destination in {RouteDestination.GRAPH_ONLY, RouteDestination.EXCLUDED}:
@@ -309,3 +386,90 @@ def _metadata_for_vector(auth: AuthContext, metadata: KokoroMetadata) -> dict[st
     data["tenant_id"] = auth.tenant_id
     data["indexed_at"] = datetime.now(UTC).isoformat()
     return data
+
+
+def _effective_graph_filters(auth: AuthContext, filters: RetrievalFilters) -> RetrievalFilters:
+    if filters.include_private and auth.clearance == Privacy.SENSITIVE:
+        return filters
+    return filters.model_copy(update={"include_private": False})
+
+
+def _is_private_tier(metadata: KokoroMetadata) -> bool:
+    return metadata.privacy in {Privacy.PRIVATE, Privacy.SENSITIVE} or metadata.memory_role in {
+        MemoryRole.GATED,
+        MemoryRole.ARCHIVE,
+    }
+
+
+def _normalize_metadata(content: str, metadata: KokoroMetadata) -> KokoroMetadata:
+    lowered = content.lower()
+    tags = list(metadata.tags)
+    entity_ids = list(metadata.entity_ids)
+    updates: dict[str, Any] = {}
+
+    if _contains_any(
+        lowered,
+        [
+            " love ",
+            " loves ",
+            " like ",
+            " likes ",
+            " enjoy ",
+            " enjoys ",
+            " prefer ",
+            " prefers ",
+            " favorite",
+            " favourite",
+        ],
+    ):
+        if metadata.type == "fact":
+            updates["type"] = "preference"
+        if metadata.category is None:
+            updates["category"] = "personal_preferences"
+        tags = _append_unique(tags, ["preference"])
+
+    if _contains_any(lowered, [" want ", " wants ", " wish ", " wishes ", " dream "]):
+        tags = _append_unique(tags, ["wishlist"])
+
+    if "shraddha" in lowered:
+        entity_ids = _append_unique(entity_ids, ["shraddha"])
+    if "sachin" in lowered:
+        entity_ids = _append_unique(entity_ids, ["sachin"])
+    if "kalyani" in lowered:
+        entity_ids = _append_unique(entity_ids, ["kalyani"])
+
+    plant_tags = []
+    if "plant" in lowered or "plants" in lowered:
+        plant_tags.append("plants")
+    if "amazon forest" in lowered or "amazon rainforest" in lowered:
+        plant_tags.append("amazon-forest")
+    if "venus flytrap" in lowered:
+        plant_tags.append("venus-flytrap")
+    if "succulent" in lowered or "succulents" in lowered:
+        plant_tags.append("succulents")
+    if plant_tags:
+        tags = _append_unique(tags, plant_tags)
+
+    if "walk" in lowered or "walking" in lowered:
+        tags = _append_unique(tags, ["walking"])
+
+    if tags != metadata.tags:
+        updates["tags"] = tags
+    if entity_ids != metadata.entity_ids:
+        updates["entity_ids"] = entity_ids
+    if not updates:
+        return metadata
+    return metadata.model_copy(update=updates)
+
+
+def _contains_any(value: str, needles: list[str]) -> bool:
+    padded = f" {value} "
+    return any(needle in padded for needle in needles)
+
+
+def _append_unique(values: list[str], additions: list[str]) -> list[str]:
+    result = list(values)
+    for addition in additions:
+        if addition not in result:
+            result.append(addition)
+    return result

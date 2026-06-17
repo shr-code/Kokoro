@@ -13,7 +13,9 @@ The server derives `tenant_id`, `user_id`, and Pinecone namespace from the authe
 Privacy routing runs before egress:
 
 - public/internal plus always-on/retrievable can use OpenAI embeddings, Pinecone, and Groq.
-- private/sensitive/gated defaults to graph-only in hosted mode.
+- private/sensitive/gated defaults to graph-only.
+- `KOKORO_PRIVATE_VECTOR_STRATEGY=hosted` explicitly allows private/sensitive/gated content to use hosted embeddings and Pinecone, but still blocks hosted LLM synthesis for those retrieved items.
+- `KOKORO_PRIVATE_VECTOR_STRATEGY=local` keeps private/sensitive/gated vectorization local.
 - archive is excluded from default retrieval.
 
 ## Secrets

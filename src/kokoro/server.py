@@ -178,6 +178,19 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
         )
 
     @mcp.tool()
+    async def list_memory(
+        ctx: FastContext,
+        query: str | None = None,
+        filters: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """List canonical memory with pagination, counts, and optional private inclusion."""
+        parsed_filters = RetrievalFilters.model_validate(filters or {})
+        return await authed(
+            ctx,
+            lambda auth: service.list_memory(auth, query, parsed_filters),
+        )
+
+    @mcp.tool()
     async def get_entity(ctx: FastContext, entity_id: str) -> dict[str, Any]:
         """Return one canonical entity with facts and relationships."""
         return await authed(ctx, lambda auth: service.get_entity(auth, entity_id))

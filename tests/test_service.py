@@ -7,9 +7,11 @@ from kokoro.config import Settings
 from kokoro.models import (
     ApplyMemoryUpdateRequest,
     KokoroMetadata,
+    MemoryItem,
     MemoryRole,
     Privacy,
     ProposalDecisionInput,
+    QueryMode,
     RetrievalFilters,
     StoreContextRequest,
     UpdateContextRequest,
@@ -24,6 +26,23 @@ async def container():
             kokoro_auth_provider="env",
             kokoro_store_backend="memory",
             kokoro_private_vector_strategy="graph_only",
+            pinecone_api_key="",
+            openai_api_key="",
+            groq_api_key="",
+        )
+    )
+
+
+@pytest.fixture()
+async def hosted_private_container():
+    return build_container(
+        Settings(
+            kokoro_auth_provider="env",
+            kokoro_store_backend="memory",
+            kokoro_private_vector_strategy="hosted",
+            pinecone_api_key="",
+            openai_api_key="",
+            groq_api_key="",
         )
     )
 
@@ -71,6 +90,81 @@ async def test_private_context_is_graph_only_and_not_vectorized(container) -> No
     assert "private-fact" not in hosted.upserted_ids
     stored = await container.graph.get_item(auth, "private-fact")
     assert stored is not None
+
+
+@pytest.mark.asyncio
+async def test_private_context_can_use_hosted_vectors_without_hosted_synthesis(
+    hosted_private_container,
+) -> None:
+    auth = await hosted_private_container.service.auth()
+    hosted = hosted_private_container.hosted_vectors
+    assert isinstance(hosted, LocalVectorBackend)
+
+    result = await hosted_private_container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content=(
+                "Shraddha loves plants and wants a Venus flytrap with many succulents "
+                "around her room."
+            ),
+            metadata=KokoroMetadata(
+                id="plants",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+            ),
+        ),
+    )
+
+    assert result.data["vector_status"]["destination"] == "hosted"
+    assert "plants" in hosted.upserted_ids
+
+    public_only = await hosted_private_container.service.query_context(
+        auth,
+        "Venus flytrap succulents",
+        RetrievalFilters(include_private=False),
+        QueryMode.SEMANTIC,
+    )
+    assert public_only.items == []
+
+    private_result = await hosted_private_container.service.query_context(
+        auth,
+        "Venus flytrap succulents",
+        RetrievalFilters(include_private=True),
+        QueryMode.SEMANTIC,
+    )
+
+    assert private_result.items[0].id == "plants"
+    assert private_result.synthesized_with_hosted_llm is False
+
+
+@pytest.mark.asyncio
+async def test_private_preference_metadata_is_normalized(hosted_private_container) -> None:
+    auth = await hosted_private_container.service.auth()
+
+    await hosted_private_container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content=(
+                "Shraddha loves plants, wants to visit the Amazon forest, wants a "
+                "Venus flytrap, and wishes to keep succulents in her room."
+            ),
+            metadata=KokoroMetadata(id="plant-wishlist", privacy=Privacy.PRIVATE),
+        ),
+    )
+
+    stored = await hosted_private_container.graph.get_item(auth, "plant-wishlist")
+    assert stored is not None
+    assert stored.metadata.type == "preference"
+    assert stored.metadata.category == "personal_preferences"
+    assert "shraddha" in stored.metadata.entity_ids
+    assert {
+        "preference",
+        "wishlist",
+        "plants",
+        "amazon-forest",
+        "venus-flytrap",
+        "succulents",
+    }.issubset(set(stored.metadata.tags))
 
 
 @pytest.mark.asyncio
@@ -258,3 +352,104 @@ async def test_query_auto_uses_graph_for_favorite_food(container) -> None:
     assert result.items[0].id == "favorite-foods"
     assert "career-summary" not in {item.id for item in result.items}
     assert result.synthesized_with_hosted_llm is False
+
+
+@pytest.mark.asyncio
+async def test_personal_query_auto_includes_private_graph_memory(container) -> None:
+    auth = await container.service.auth()
+    await container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content="Shraddha loves to walk up to 7 km when the weather is cool.",
+            metadata=KokoroMetadata(
+                id="walking",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+            ),
+        ),
+    )
+
+    result = await container.service.query_context(
+        auth,
+        "does Shraddha like to walk?",
+        RetrievalFilters(),
+    )
+
+    assert result.mode == "graph"
+    assert result.items[0].id == "walking"
+
+
+@pytest.mark.asyncio
+async def test_list_memory_paginates_with_total(container) -> None:
+    auth = await container.service.auth()
+    for index in range(3):
+        await container.service.store_context(
+            auth,
+            StoreContextRequest(
+                content=f"Public memory {index}",
+                metadata=KokoroMetadata(id=f"public-{index}", privacy=Privacy.INTERNAL),
+            ),
+        )
+
+    first_page = await container.service.list_memory(
+        auth,
+        None,
+        RetrievalFilters(limit=2),
+    )
+    second_page = await container.service.list_memory(
+        auth,
+        None,
+        RetrievalFilters(limit=2, offset=2),
+    )
+
+    assert first_page.data["total"] == 3
+    assert first_page.data["next_offset"] == 2
+    assert len(first_page.data["items"]) == 2
+    assert second_page.data["next_offset"] is None
+    assert len(second_page.data["items"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_reindex_vectors_requires_confirmation_for_hosted_private(
+    hosted_private_container,
+) -> None:
+    auth = await hosted_private_container.service.auth()
+    hosted = hosted_private_container.hosted_vectors
+    assert isinstance(hosted, LocalVectorBackend)
+    await hosted_private_container.graph.upsert_item(
+        auth,
+        MemoryItem.create(
+            "Shraddha loves rare indoor plants.",
+            KokoroMetadata(
+                id="backfill-private",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+            ),
+        ),
+    )
+
+    with pytest.raises(ValueError, match="confirm_hosted_private"):
+        await hosted_private_container.service.reindex_vectors(
+            auth,
+            filters=RetrievalFilters(include_private=True),
+            dry_run=False,
+            confirm_hosted_private=False,
+        )
+
+    dry_run = await hosted_private_container.service.reindex_vectors(
+        auth,
+        filters=RetrievalFilters(include_private=True),
+        dry_run=True,
+        confirm_hosted_private=True,
+    )
+    assert dry_run.data["counts_by_destination"]["hosted"] == 1
+    assert "backfill-private" not in hosted.upserted_ids
+
+    applied = await hosted_private_container.service.reindex_vectors(
+        auth,
+        filters=RetrievalFilters(include_private=True),
+        dry_run=False,
+        confirm_hosted_private=True,
+    )
+    assert applied.data["indexed_ids"] == ["backfill-private"]
+    assert "backfill-private" in hosted.upserted_ids

@@ -48,6 +48,10 @@ def _metadata_matches(record: VectorRecord, filters: RetrievalFilters) -> bool:
         value = getattr(filters, field)
         if value and metadata.get(field) != value:
             return False
+    if not filters.include_private and metadata.get("privacy") not in {"public", "internal"}:
+        return False
+    if not filters.include_archived and metadata.get("memory_role") == "archive":
+        return False
     if filters.tags and not set(filters.tags).issubset(set(metadata.get("tags", []))):
         return False
     return metadata.get("version_status") == "current"

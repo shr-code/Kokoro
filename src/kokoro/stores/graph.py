@@ -13,7 +13,9 @@ from kokoro.models import (
     Entity,
     MemoryItem,
     MemoryProposal,
+    MemoryRole,
     OnboardingAnswers,
+    Privacy,
     Profile,
     ProposalDecision,
     RelationshipTriple,
@@ -51,6 +53,11 @@ class GraphStore(ABC):
     async def search_items(
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> list[MemoryItem]: ...
+
+    @abstractmethod
+    async def list_items(
+        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+    ) -> tuple[list[MemoryItem], int]: ...
 
     @abstractmethod
     async def get_entity(self, auth: AuthContext, entity_id: str) -> Entity | None: ...
@@ -188,6 +195,12 @@ class InMemoryGraphStore(GraphStore):
     async def search_items(
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> list[MemoryItem]:
+        items, _total = await self.list_items(auth, query, filters)
+        return items
+
+    async def list_items(
+        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+    ) -> tuple[list[MemoryItem], int]:
         results: list[MemoryItem] = []
         for item in self._items.get(_scope(auth), {}).values():
             if not _matches_filters(item, filters):
@@ -204,7 +217,10 @@ class InMemoryGraphStore(GraphStore):
             reverse=True,
         )
         results = _trim_by_query_score(query, results)
-        return results[: filters.limit]
+        total = len(results)
+        start = filters.offset
+        end = start + filters.limit
+        return results[start:end], total
 
     async def get_entity(self, auth: AuthContext, entity_id: str) -> Entity | None:
         return deepcopy(self._entities.get(_scope(auth), {}).get(entity_id))
@@ -313,6 +329,10 @@ def _matches_filters(item: MemoryItem, filters: RetrievalFilters) -> bool:
         return False
     if filters.memory_role and metadata.memory_role != filters.memory_role:
         return False
+    if not filters.include_private and metadata.privacy not in {Privacy.PUBLIC, Privacy.INTERNAL}:
+        return False
+    if not filters.include_archived and metadata.memory_role == MemoryRole.ARCHIVE:
+        return False
     return not (filters.tags and not set(filters.tags).issubset(set(metadata.tags)))
 
 
@@ -393,5 +413,20 @@ def _expand_token(token: str) -> set[str]:
         "preference": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
         "likes": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
         "like": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
+        "love": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
+        "loves": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
+        "enjoy": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
+        "enjoys": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
+        "hobby": {"hobby", "hobbies", "activity", "activities", "preference"},
+        "hobbies": {"hobby", "hobbies", "activity", "activities", "preference"},
+        "activity": {"hobby", "hobbies", "activity", "activities", "preference"},
+        "activities": {"hobby", "hobbies", "activity", "activities", "preference"},
+        "walk": {"walk", "walking", "walks"},
+        "walking": {"walk", "walking", "walks"},
+        "walks": {"walk", "walking", "walks"},
+        "plant": {"plant", "plants", "succulent", "succulents", "botanical"},
+        "plants": {"plant", "plants", "succulent", "succulents", "botanical"},
+        "succulent": {"plant", "plants", "succulent", "succulents", "botanical"},
+        "succulents": {"plant", "plants", "succulent", "succulents", "botanical"},
     }
     return aliases.get(token, {token})

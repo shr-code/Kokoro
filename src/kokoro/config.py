@@ -20,6 +20,7 @@ class AuthProviderName(StrEnum):
 class PrivateVectorStrategy(StrEnum):
     GRAPH_ONLY = "graph_only"
     LOCAL = "local"
+    HOSTED = "hosted"
 
 
 class Settings(BaseSettings):

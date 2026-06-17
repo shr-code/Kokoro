@@ -39,6 +39,14 @@ class PrivacyRouter:
                 True,
                 "public/internal retrievable content may use hosted services",
             )
+        if self._settings.kokoro_private_vector_strategy == PrivateVectorStrategy.HOSTED:
+            return PrivacyDecision(
+                RouteDestination.HOSTED,
+                True,
+                True,
+                False,
+                "private/sensitive content uses hosted vectorization but not hosted synthesis",
+            )
         if self._settings.kokoro_private_vector_strategy == PrivateVectorStrategy.LOCAL:
             return PrivacyDecision(
                 RouteDestination.LOCAL,

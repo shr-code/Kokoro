@@ -73,6 +73,7 @@ def build_container(settings: Settings | None = None) -> AppContainer:
         local_embedder=local_embedder,
         llm=llm,
         privacy_router=privacy_router,
+        settings=resolved,
     )
     update_loop = MemoryUpdateLoop(graph)
     service = KokoroService(
