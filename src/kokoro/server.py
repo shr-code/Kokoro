@@ -72,6 +72,8 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
         "Kokoro",
         instructions=KOKORO_INSTRUCTIONS,
         json_response=True,
+        host="0.0.0.0",
+        port=settings.port,
         **auth_kwargs,
     )
     service = app_container.service

@@ -8,5 +8,6 @@ dist/
 build/
 *.egg-info/
 .env
+.env.production
 .DS_Store
 .kokoro/
