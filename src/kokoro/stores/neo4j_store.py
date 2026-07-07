@@ -139,18 +139,26 @@ class Neo4jGraphStore(GraphStore):
         return bool(rows and rows[0].get("deleted"))
 
     async def search_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> list[MemoryItem]:
-        items, _total = await self.list_items(auth, query, filters)
+        items, _total = await self.list_items(auth, query, filters, synonyms)
         return items
 
     async def list_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> tuple[list[MemoryItem], int]:
         where, where_params = build_list_where(filters)
         if not query:
             return await self._list_paged(auth, where, where_params, filters)
-        return await self._list_scored(auth, query, where, where_params, filters)
+        return await self._list_scored(auth, query, where, where_params, filters, synonyms)
 
     async def _list_paged(
         self,
@@ -184,6 +192,7 @@ class Neo4jGraphStore(GraphStore):
         where: str,
         where_params: dict[str, Any],
         filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> tuple[list[MemoryItem], int]:
         scan_query = f"""// scan_facts
         MATCH (f:Fact {{tenant_id: $tenant_id, user_id: $user_id}})
@@ -197,16 +206,16 @@ class Neo4jGraphStore(GraphStore):
         )
         results = [_memory_item_from_row(row) for row in rows]
         results = [item for item in results if _matches_filters(item, filters)]
-        results = [item for item in results if _query_matches_item(query, item)]
+        results = [item for item in results if _query_matches_item(query, item, synonyms)]
         results.sort(
             key=lambda item: (
-                _query_score(query, item),
+                _query_score(query, item, synonyms),
                 item.metadata.updated,
                 item.metadata.reinforcement_score,
             ),
             reverse=True,
         )
-        results = _trim_by_query_score(query, results)
+        results = _trim_by_query_score(query, results, synonyms)
         total = len(results)
         start = filters.offset
         return results[start : start + filters.limit], total

@@ -13,6 +13,7 @@ from kokoro.retrieval import RetrievalOrchestrator
 from kokoro.service import KokoroService
 from kokoro.stores import GraphStore, InMemoryGraphStore, Neo4jGraphStore
 from kokoro.stores.vector import LocalVectorBackend, PineconeBackend, VectorBackend
+from kokoro.vocabulary import VocabularyCache
 
 
 @dataclass
@@ -65,6 +66,7 @@ def build_container(settings: Settings | None = None) -> AppContainer:
         llm = ExtractiveLLMProvider()
 
     privacy_router = PrivacyRouter(resolved)
+    vocabulary = VocabularyCache(graph)
     retrieval = RetrievalOrchestrator(
         graph=graph,
         hosted_vectors=hosted_vectors,
@@ -74,6 +76,7 @@ def build_container(settings: Settings | None = None) -> AppContainer:
         llm=llm,
         privacy_router=privacy_router,
         settings=resolved,
+        vocabulary=vocabulary,
     )
     update_loop = MemoryUpdateLoop(graph)
     service = KokoroService(
@@ -87,6 +90,7 @@ def build_container(settings: Settings | None = None) -> AppContainer:
         retrieval=retrieval,
         update_loop=update_loop,
         ingestion_adapter=ManualIngestionAdapter(),
+        vocabulary=vocabulary,
     )
     return AppContainer(
         settings=resolved,

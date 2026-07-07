@@ -60,12 +60,20 @@ class GraphStore(ABC):
 
     @abstractmethod
     async def search_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> list[MemoryItem]: ...
 
     @abstractmethod
     async def list_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> tuple[list[MemoryItem], int]: ...
 
     @abstractmethod
@@ -164,30 +172,38 @@ class InMemoryGraphStore(GraphStore):
         return deleted
 
     async def search_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> list[MemoryItem]:
-        items, _total = await self.list_items(auth, query, filters)
+        items, _total = await self.list_items(auth, query, filters, synonyms)
         return items
 
     async def list_items(
-        self, auth: AuthContext, query: str | None, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str | None,
+        filters: RetrievalFilters,
+        synonyms: dict[str, set[str]] | None = None,
     ) -> tuple[list[MemoryItem], int]:
         results: list[MemoryItem] = []
         for item in self._items.get(_scope(auth), {}).values():
             if not _matches_filters(item, filters):
                 continue
-            if query and not _query_matches_item(query, item):
+            if query and not _query_matches_item(query, item, synonyms):
                 continue
             results.append(deepcopy(item))
         results.sort(
             key=lambda item: (
-                _query_score(query, item),
+                _query_score(query, item, synonyms),
                 item.metadata.updated,
                 item.metadata.reinforcement_score,
             ),
             reverse=True,
         )
-        results = _trim_by_query_score(query, results)
+        results = _trim_by_query_score(query, results, synonyms)
         total = len(results)
         start = filters.offset
         end = start + filters.limit
@@ -285,6 +301,7 @@ def build_profile_from_answers(answers: OnboardingAnswers) -> Profile:
         preferences=answers.preferences,
         privacy_rules=answers.privacy_rules,
         update_policy=answers.update_policy,
+        vocabulary=answers.vocabulary,
     )
 
 
@@ -388,38 +405,44 @@ def _matches_filters(item: MemoryItem, filters: RetrievalFilters) -> bool:
     return not (filters.tags and not set(filters.tags).issubset(set(metadata.tags)))
 
 
-def _query_matches_item(query: str, item: MemoryItem) -> bool:
+def _query_matches_item(
+    query: str, item: MemoryItem, synonyms: dict[str, set[str]] | None = None
+) -> bool:
     lowered = query.lower()
     haystack = _search_haystack(item)
     if lowered in haystack:
         return True
-    tokens = _query_tokens(lowered)
-    haystack_tokens = _query_tokens(haystack)
+    tokens = _query_tokens(lowered, synonyms)
+    haystack_tokens = _query_tokens(haystack, synonyms)
     return bool(tokens.intersection(haystack_tokens))
 
 
-def _query_score(query: str | None, item: MemoryItem) -> int:
+def _query_score(
+    query: str | None, item: MemoryItem, synonyms: dict[str, set[str]] | None = None
+) -> int:
     if not query:
         return 0
     lowered = query.lower()
     haystack = _search_haystack(item)
     score = 10 if lowered in haystack else 0
-    tokens = _query_tokens(lowered)
-    haystack_tokens = _query_tokens(haystack)
+    tokens = _query_tokens(lowered, synonyms)
+    haystack_tokens = _query_tokens(haystack, synonyms)
     score += 2 * len(tokens.intersection(haystack_tokens))
-    tag_tokens = _query_tokens(" ".join(item.metadata.tags))
+    tag_tokens = _query_tokens(" ".join(item.metadata.tags), synonyms)
     score += 3 * len(tokens.intersection(tag_tokens))
     return score
 
 
-def _trim_by_query_score(query: str | None, items: list[MemoryItem]) -> list[MemoryItem]:
+def _trim_by_query_score(
+    query: str | None, items: list[MemoryItem], synonyms: dict[str, set[str]] | None = None
+) -> list[MemoryItem]:
     if not query or not items:
         return items
-    top_score = _query_score(query, items[0])
+    top_score = _query_score(query, items[0], synonyms)
     if top_score < 6:
         return items
     cutoff = max(4, top_score // 2)
-    return [item for item in items if _query_score(query, item) >= cutoff]
+    return [item for item in items if _query_score(query, item, synonyms) >= cutoff]
 
 
 def _search_haystack(item: MemoryItem) -> str:
@@ -435,13 +458,13 @@ def _search_haystack(item: MemoryItem) -> str:
     return " ".join(parts).lower()
 
 
-def _query_tokens(value: str) -> set[str]:
+def _query_tokens(value: str, synonyms: dict[str, set[str]] | None = None) -> set[str]:
     tokens: set[str] = set()
     for raw_token in value.split():
         token = _clean_token(raw_token)
         if len(token) <= 2:
             continue
-        tokens.update(_expand_token(token))
+        tokens.update(_expand_token(token, synonyms))
     return tokens
 
 
@@ -449,36 +472,9 @@ def _clean_token(token: str) -> str:
     return token.strip("?:,.!'-_").lower()
 
 
-def _expand_token(token: str) -> set[str]:
-    aliases = {
-        "fav": {"fav", "favorite", "favourite"},
-        "favorite": {"fav", "favorite", "favourite"},
-        "favourite": {"fav", "favorite", "favourite"},
-        "food": {"food", "foods", "veggie", "vegetable", "vegetables"},
-        "foods": {"food", "foods", "veggie", "vegetable", "vegetables"},
-        "veggie": {"food", "foods", "veggie", "vegetable", "vegetables"},
-        "vegetable": {"food", "foods", "veggie", "vegetable", "vegetables"},
-        "vegetables": {"food", "foods", "veggie", "vegetable", "vegetables"},
-        "prefer": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "prefers": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "preferred": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "preference": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "likes": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "like": {"prefer", "prefers", "preferred", "preference", "likes", "like"},
-        "love": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
-        "loves": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
-        "enjoy": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
-        "enjoys": {"love", "loves", "like", "likes", "enjoy", "enjoys", "preference"},
-        "hobby": {"hobby", "hobbies", "activity", "activities", "preference"},
-        "hobbies": {"hobby", "hobbies", "activity", "activities", "preference"},
-        "activity": {"hobby", "hobbies", "activity", "activities", "preference"},
-        "activities": {"hobby", "hobbies", "activity", "activities", "preference"},
-        "walk": {"walk", "walking", "walks"},
-        "walking": {"walk", "walking", "walks"},
-        "walks": {"walk", "walking", "walks"},
-        "plant": {"plant", "plants", "succulent", "succulents", "botanical"},
-        "plants": {"plant", "plants", "succulent", "succulents", "botanical"},
-        "succulent": {"plant", "plants", "succulent", "succulents", "botanical"},
-        "succulents": {"plant", "plants", "succulent", "succulents", "botanical"},
-    }
-    return aliases.get(token, {token})
+def _expand_token(token: str, synonyms: dict[str, set[str]] | None = None) -> set[str]:
+    """Expand a token to its synonym group. Synonyms are supplied by the caller's profile
+    vocabulary (see ``kokoro.vocabulary``); with no synonyms a token expands to itself."""
+    if synonyms and token in synonyms:
+        return {token, *synonyms[token]}
+    return {token}

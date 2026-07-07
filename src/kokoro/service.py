@@ -19,6 +19,7 @@ from kokoro.models import (
     OnboardingAnswers,
     OnboardingQuestion,
     Privacy,
+    ProfileVocabulary,
     QueryMode,
     QueryResult,
     RetrievalFilters,
@@ -33,6 +34,7 @@ from kokoro.privacy import PrivacyRouter
 from kokoro.retrieval import RetrievalOrchestrator
 from kokoro.stores import GraphStore
 from kokoro.stores.vector import VectorBackend
+from kokoro.vocabulary import VocabularyCache, build_synonym_index
 
 
 class KokoroService:
@@ -48,6 +50,7 @@ class KokoroService:
         retrieval: RetrievalOrchestrator,
         update_loop: MemoryUpdateLoop,
         ingestion_adapter: IngestionAdapter,
+        vocabulary: VocabularyCache,
     ) -> None:
         self._auth_provider = auth_provider
         self._graph = graph
@@ -59,6 +62,7 @@ class KokoroService:
         self._retrieval = retrieval
         self._update_loop = update_loop
         self._ingestion_adapter = ingestion_adapter
+        self._vocabulary = vocabulary
 
     async def auth(self, bearer_token: str | None = None) -> AuthContext:
         return await self._auth_provider.authenticate(bearer_token)
@@ -86,6 +90,7 @@ class KokoroService:
             else OnboardingAnswers.model_validate(answers)
         )
         profile = await self._graph.save_profile(auth, parsed)
+        self._vocabulary.invalidate(auth)
         return ToolResult(
             message="profile created",
             data={"profile": profile.model_dump(mode="json")},
@@ -101,7 +106,8 @@ class KokoroService:
         )
 
     async def store_context(self, auth: AuthContext, request: StoreContextRequest) -> ToolResult:
-        metadata = _normalize_metadata(request.content, request.metadata)
+        vocabulary = await self._vocabulary.get(auth)
+        metadata = normalize_metadata(request.content, request.metadata, vocabulary)
         item = MemoryItem.create(request.content, metadata)
         stored = await self._graph.upsert_item(auth, item)
         vector_status = await self._index_item(auth, stored)
@@ -148,9 +154,10 @@ class KokoroService:
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> ToolResult:
         filters = _effective_graph_filters(auth, filters)
+        synonyms = build_synonym_index(await self._vocabulary.get(auth))
         items = [
             item
-            for item in await self._graph.search_items(auth, query, filters)
+            for item in await self._graph.search_items(auth, query, filters, synonyms)
             if self._privacy_router.can_retrieve(auth, item.metadata, filters.include_private)
         ]
         return ToolResult(
@@ -165,7 +172,8 @@ class KokoroService:
         # `list_items` filters (privacy/archive/version) before it paginates, so the page
         # and `total` describe the same visible set. Computing pagination here against the
         # store's post-filter page keeps successive pages from overlapping or undercounting.
-        items, total = await self._graph.list_items(auth, query, filters)
+        synonyms = build_synonym_index(await self._vocabulary.get(auth))
+        items, total = await self._graph.list_items(auth, query, filters, synonyms)
         next_offset = filters.offset + len(items)
         return ToolResult(
             message="memory page loaded",
@@ -399,57 +407,59 @@ def _is_private_tier(metadata: KokoroMetadata) -> bool:
     }
 
 
-def _normalize_metadata(content: str, metadata: KokoroMetadata) -> KokoroMetadata:
+# Generic preference/wishlist cues. These are not personal data (they describe the *shape*
+# of a statement, not who/what it is about), so they stay as engine defaults. Personal
+# entity names and topic tags come from the caller's ProfileVocabulary instead.
+_PREFERENCE_NEEDLES = [
+    " love ",
+    " loves ",
+    " like ",
+    " likes ",
+    " enjoy ",
+    " enjoys ",
+    " prefer ",
+    " prefers ",
+    " favorite",
+    " favourite",
+]
+_WISHLIST_NEEDLES = [" want ", " wants ", " wish ", " wishes ", " dream "]
+
+
+def normalize_metadata(
+    content: str, metadata: KokoroMetadata, vocabulary: ProfileVocabulary
+) -> KokoroMetadata:
+    """Enrich metadata from content using generic cues + the caller's profile vocabulary.
+
+    Preference/wishlist detection is generic; entity aliases and tag rules are personal and
+    supplied by ``vocabulary`` (populated through onboarding), replacing what used to be
+    hardcoded names and topic tags in the engine.
+    """
     lowered = content.lower()
     tags = list(metadata.tags)
     entity_ids = list(metadata.entity_ids)
     updates: dict[str, Any] = {}
 
-    if _contains_any(
-        lowered,
-        [
-            " love ",
-            " loves ",
-            " like ",
-            " likes ",
-            " enjoy ",
-            " enjoys ",
-            " prefer ",
-            " prefers ",
-            " favorite",
-            " favourite",
-        ],
-    ):
+    if _contains_any(lowered, _PREFERENCE_NEEDLES):
         if metadata.type == "fact":
             updates["type"] = "preference"
         if metadata.category is None:
             updates["category"] = "personal_preferences"
         tags = _append_unique(tags, ["preference"])
 
-    if _contains_any(lowered, [" want ", " wants ", " wish ", " wishes ", " dream "]):
+    if _contains_any(lowered, _WISHLIST_NEEDLES):
         tags = _append_unique(tags, ["wishlist"])
 
-    if "shraddha" in lowered:
-        entity_ids = _append_unique(entity_ids, ["shraddha"])
-    if "sachin" in lowered:
-        entity_ids = _append_unique(entity_ids, ["sachin"])
-    if "kalyani" in lowered:
-        entity_ids = _append_unique(entity_ids, ["kalyani"])
+    for entity_id, triggers in vocabulary.entity_aliases.items():
+        if any(trigger.lower() in lowered for trigger in triggers):
+            entity_ids = _append_unique(entity_ids, [entity_id])
 
-    plant_tags = []
-    if "plant" in lowered or "plants" in lowered:
-        plant_tags.append("plants")
-    if "amazon forest" in lowered or "amazon rainforest" in lowered:
-        plant_tags.append("amazon-forest")
-    if "venus flytrap" in lowered:
-        plant_tags.append("venus-flytrap")
-    if "succulent" in lowered or "succulents" in lowered:
-        plant_tags.append("succulents")
-    if plant_tags:
-        tags = _append_unique(tags, plant_tags)
-
-    if "walk" in lowered or "walking" in lowered:
-        tags = _append_unique(tags, ["walking"])
+    matched_tags = [
+        tag
+        for tag, triggers in vocabulary.tag_rules.items()
+        if any(trigger.lower() in lowered for trigger in triggers)
+    ]
+    if matched_tags:
+        tags = _append_unique(tags, matched_tags)
 
     if tags != metadata.tags:
         updates["tags"] = tags

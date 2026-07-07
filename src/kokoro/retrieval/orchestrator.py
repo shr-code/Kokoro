@@ -8,6 +8,7 @@ from kokoro.models import (
     KokoroMetadata,
     MemoryItem,
     Privacy,
+    ProfileVocabulary,
     QueryMode,
     QueryResult,
     RelationshipTriple,
@@ -16,6 +17,12 @@ from kokoro.models import (
 from kokoro.privacy import PrivacyRouter
 from kokoro.stores import GraphStore
 from kokoro.stores.vector import VectorBackend
+from kokoro.vocabulary import (
+    VocabularyCache,
+    build_synonym_index,
+    graph_query_markers,
+    private_query_markers,
+)
 
 
 class RetrievalOrchestrator:
@@ -29,6 +36,7 @@ class RetrievalOrchestrator:
         llm: LLMProvider,
         privacy_router: PrivacyRouter,
         settings: Settings,
+        vocabulary: VocabularyCache,
     ) -> None:
         self._graph = graph
         self._hosted_vectors = hosted_vectors
@@ -38,6 +46,7 @@ class RetrievalOrchestrator:
         self._llm = llm
         self._privacy_router = privacy_router
         self._settings = settings
+        self._vocabulary = vocabulary
 
     async def query(
         self,
@@ -46,17 +55,19 @@ class RetrievalOrchestrator:
         filters: RetrievalFilters,
         mode: QueryMode = QueryMode.AUTO,
     ) -> QueryResult:
-        filters = self._effective_filters(auth, query, filters)
-        selected_mode = self._select_mode(query, mode)
+        vocabulary = await self._vocabulary.get(auth)
+        synonyms = build_synonym_index(vocabulary)
+        filters = self._effective_filters(auth, query, filters, vocabulary)
+        selected_mode = self._select_mode(query, mode, vocabulary)
         if selected_mode == QueryMode.GRAPH:
-            items = await self._graph.search_items(auth, query, filters)
+            items = await self._graph.search_items(auth, query, filters, synonyms)
             triples = await self._related_for_items(auth, items)
         elif selected_mode == QueryMode.SEMANTIC:
             items = await self._semantic(auth, query, filters)
             triples = []
         else:
             semantic_items = await self._semantic(auth, query, filters)
-            graph_items = await self._graph.search_items(auth, query, filters)
+            graph_items = await self._graph.search_items(auth, query, filters, synonyms)
             items = _dedupe_items([*semantic_items, *graph_items])[: filters.limit]
             triples = await self._related_for_items(auth, items)
 
@@ -125,11 +136,15 @@ class RetrievalOrchestrator:
         return items
 
     def _effective_filters(
-        self, auth: AuthContext, query: str, filters: RetrievalFilters
+        self,
+        auth: AuthContext,
+        query: str,
+        filters: RetrievalFilters,
+        vocabulary: ProfileVocabulary,
     ) -> RetrievalFilters:
         if filters.include_private or auth.clearance != Privacy.SENSITIVE:
             return filters
-        if _contains_marker(query, _PRIVATE_QUERY_MARKERS):
+        if _contains_marker(query, private_query_markers(vocabulary)):
             return filters.model_copy(update={"include_private": True})
         return filters
 
@@ -147,61 +162,11 @@ class RetrievalOrchestrator:
                         triples.append(triple)
         return triples
 
-    def _select_mode(self, query: str, mode: QueryMode) -> QueryMode:
+    def _select_mode(self, query: str, mode: QueryMode, vocabulary: ProfileVocabulary) -> QueryMode:
         if mode != QueryMode.AUTO:
             return mode
         lowered = query.lower()
-        graph_markers = [
-            "relationship",
-            "related",
-            "depends",
-            "dependency",
-            "current status",
-            "pipeline",
-            "next action",
-            "who is",
-            "people",
-            "person",
-            "family",
-            "sister",
-            "brother",
-            "favorite",
-            "favourite",
-            "fav",
-            "food",
-            "foods",
-            "veggie",
-            "vegetable",
-            "prefer",
-            "preference",
-            "like",
-            "likes",
-            "love",
-            "loves",
-            "enjoy",
-            "enjoys",
-            "hobby",
-            "hobbies",
-            "activity",
-            "activities",
-            "walk",
-            "walking",
-            "plant",
-            "plants",
-            "wishlist",
-            "wish",
-            "dream",
-            "book",
-            "gift",
-            "travel",
-            "interview",
-            "application",
-            "recruiter",
-            "offer",
-            "joining date",
-            "at company",
-        ]
-        if any(marker in lowered for marker in graph_markers):
+        if any(marker in lowered for marker in graph_query_markers(vocabulary)):
             return QueryMode.GRAPH
         fuzzy_markers = ["what did i say", "what do i know", "remember", "about"]
         if any(marker in lowered for marker in fuzzy_markers):
@@ -237,40 +202,6 @@ def _extractive_synthesis(items: list[MemoryItem], triples: list[RelationshipTri
         for triple in triples[:5]
     ]
     return "\n".join(part for part in [*snippets, *graph] if part)
-
-
-_PRIVATE_QUERY_MARKERS = [
-    "shraddha",
-    "sachin",
-    "favorite",
-    "favourite",
-    "fav",
-    "like",
-    "likes",
-    "love",
-    "loves",
-    "enjoy",
-    "enjoys",
-    "prefer",
-    "preference",
-    "hobby",
-    "hobbies",
-    "activity",
-    "activities",
-    "walk",
-    "walking",
-    "plant",
-    "plants",
-    "wishlist",
-    "wish",
-    "dream",
-    "book",
-    "gift",
-    "food",
-    "people",
-    "person",
-    "relationship",
-]
 
 
 def _contains_marker(query: str, markers: list[str]) -> bool:

@@ -1,5 +1,27 @@
 # Decisions
 
+## 2026-07-07: Personal vocabulary lives in the profile (Phase 2)
+
+The retrieval engine used to hardcode personal names (specific people) and topics (specific
+foods, plants, hobbies, activities) in `service._normalize_metadata`, the orchestrator's
+`graph_markers` / `_PRIVATE_QUERY_MARKERS`, and `graph._expand_token`. That personal data now
+lives in `Profile.vocabulary` (`ProfileVocabulary`: `entity_aliases`, `tag_rules`,
+`synonym_groups`, `graph_query_markers`, `private_query_markers`) and is seeded through
+onboarding (`OnboardingAnswers.vocabulary`).
+
+`normalize_metadata`, `RetrievalOrchestrator._select_mode` / `_effective_filters`, and the
+store's token expansion (`_expand_token`) are now pure functions parameterized by vocabulary.
+`kokoro.vocabulary` holds only *generic, non-personal* defaults (relationship/tracker/pipeline/
+status and preference terms) and unions them with the caller's profile, so a profile carries only
+the personal parts. Preference/wishlist cues (love/like/prefer/want) stay generic because they
+describe the shape of a statement, not who/what it is about. `grep -rE
+'shraddha|sachin|kalyani|venus|succulent' src/` returns nothing.
+
+A `VocabularyCache` (per-auth-scope, 30s TTL) loads a caller's vocabulary so a profile graph
+read is not incurred on every store/query call; it is invalidated on onboarding. Synonyms are
+threaded into the store's `search_items`/`list_items` (new optional `synonyms` arg) so query-time
+token expansion is profile-driven rather than hardcoded.
+
 ## 2026-07-07: Neo4j is the sole source of truth (Phase 1)
 
 `Neo4jGraphStore` no longer inherits from `InMemoryGraphStore`; it implements `GraphStore`

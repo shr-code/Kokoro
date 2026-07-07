@@ -17,6 +17,7 @@ from kokoro.models import (
     UpdateContextRequest,
 )
 from kokoro.stores.vector.local_backend import LocalVectorBackend
+from tests.conftest import seed_personal_vocabulary
 
 
 @pytest.fixture()
@@ -140,6 +141,7 @@ async def test_private_context_can_use_hosted_vectors_without_hosted_synthesis(
 @pytest.mark.asyncio
 async def test_private_preference_metadata_is_normalized(hosted_private_container) -> None:
     auth = await hosted_private_container.service.auth()
+    await seed_personal_vocabulary(hosted_private_container.service, auth)
 
     await hosted_private_container.service.store_context(
         auth,

@@ -162,6 +162,22 @@ class Category(BaseModel):
     metadata_schema: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProfileVocabulary(BaseModel):
+    """Per-user vocabulary that drives metadata normalization and query routing.
+
+    All fields are additive over the generic defaults in ``kokoro.vocabulary`` — the engine
+    unions these with the built-in relationship/tracker/preference terms, so a profile only
+    needs to carry the *personal* parts (names, personal topics, personal synonyms). This is
+    where onboarding puts data that used to be hardcoded in the engine.
+    """
+
+    entity_aliases: dict[str, list[str]] = Field(default_factory=dict)
+    tag_rules: dict[str, list[str]] = Field(default_factory=dict)
+    synonym_groups: list[list[str]] = Field(default_factory=list)
+    graph_query_markers: list[str] = Field(default_factory=list)
+    private_query_markers: list[str] = Field(default_factory=list)
+
+
 class Profile(BaseModel):
     id: str = "profile"
     goals: list[str] = Field(default_factory=list)
@@ -170,6 +186,7 @@ class Profile(BaseModel):
     preferences: dict[str, Any] = Field(default_factory=dict)
     privacy_rules: dict[str, Any] = Field(default_factory=dict)
     update_policy: UpdatePolicy = UpdatePolicy.ASK_ME
+    vocabulary: ProfileVocabulary = Field(default_factory=ProfileVocabulary)
 
 
 class OnboardingQuestion(BaseModel):
@@ -190,6 +207,7 @@ class OnboardingAnswers(BaseModel):
     update_policy: UpdatePolicy = UpdatePolicy.ASK_ME
     tone: dict[str, Any] = Field(default_factory=dict)
     preferences: dict[str, Any] = Field(default_factory=dict)
+    vocabulary: ProfileVocabulary = Field(default_factory=ProfileVocabulary)
 
 
 class RetrievalFilters(BaseModel):
