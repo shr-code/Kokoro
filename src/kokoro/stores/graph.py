@@ -18,6 +18,7 @@ from kokoro.models import (
     Privacy,
     Profile,
     ProposalDecision,
+    ProposalItem,
     RelationshipTriple,
     RetrievalFilters,
     VersionStatus,
@@ -25,6 +26,14 @@ from kokoro.models import (
 
 
 class GraphStore(ABC):
+    async def initialize(self) -> None:
+        """Optional startup hook (e.g. create constraints). No-op by default."""
+        return None
+
+    async def close(self) -> None:
+        """Optional shutdown hook (e.g. close a driver). No-op by default."""
+        return None
+
     @abstractmethod
     async def get_profile(self, auth: AuthContext) -> Profile | None: ...
 
@@ -101,24 +110,7 @@ class InMemoryGraphStore(GraphStore):
         return deepcopy(self._profiles.get(_scope(auth)))
 
     async def save_profile(self, auth: AuthContext, answers: OnboardingAnswers) -> Profile:
-        categories = answers.categories or [
-            Category(id=_slug(name), label=name, default_privacy="internal")
-            for name in answers.what_to_store
-        ]
-        if not categories:
-            categories = [
-                Category(id="profile", label="Profile"),
-                Category(id="projects", label="Projects"),
-                Category(id="trackers", label="Trackers"),
-            ]
-        profile = Profile(
-            goals=answers.goals,
-            categories=categories,
-            tone=answers.tone,
-            preferences=answers.preferences,
-            privacy_rules=answers.privacy_rules,
-            update_policy=answers.update_policy,
-        )
+        profile = build_profile_from_answers(answers)
         self._profiles[_scope(auth)] = profile
         return deepcopy(profile)
 
@@ -126,16 +118,11 @@ class InMemoryGraphStore(GraphStore):
         scoped_items = self._items.setdefault(_scope(auth), {})
         scoped_history = self._history.setdefault(_scope(auth), {})
         current = scoped_items.get(item.id)
-        if current and current.content == item.content and current.metadata == item.metadata:
+        prepared = prepare_upsert(current, item)
+        if prepared is None:
+            assert current is not None
             return deepcopy(current)
-        if current and item.metadata.version <= current.metadata.version:
-            item = item.model_copy(
-                update={
-                    "metadata": item.metadata.model_copy(
-                        update={"version": current.metadata.version + 1}
-                    )
-                }
-            )
+        item = prepared
         scoped_items[item.id] = deepcopy(item)
         scoped_history.setdefault(item.id, [])
         if not scoped_history[item.id] or scoped_history[item.id][-1] != item:
@@ -153,27 +140,11 @@ class InMemoryGraphStore(GraphStore):
         current = await self.get_item(auth, item_id)
         if current is None:
             raise KeyError(item_id)
-        superseded = current.model_copy(
-            update={
-                "metadata": current.metadata.model_copy(
-                    update={"version_status": VersionStatus.SUPERSEDED}
-                )
-            }
-        )
-        self._history.setdefault(_scope(auth), {}).setdefault(item_id, []).append(superseded)
-        patch = dict(metadata_patch or {})
-        patch.setdefault("updated", datetime.now(UTC).date())
-        metadata = current.metadata.model_copy(
-            update={
-                **patch,
-                "id": item_id,
-                "version": current.metadata.version + 1,
-                "version_status": VersionStatus.CURRENT,
-            }
-        )
-        new_item = MemoryItem(id=item_id, content=content, metadata=metadata)
-        self._items[_scope(auth)][item_id] = deepcopy(new_item)
-        self._history[_scope(auth)][item_id].append(deepcopy(new_item))
+        superseded, new_item = build_updated_item(current, content, metadata_patch)
+        history = self._history.setdefault(_scope(auth), {}).setdefault(item_id, [])
+        history.append(superseded)
+        self._items.setdefault(_scope(auth), {})[item_id] = deepcopy(new_item)
+        history.append(deepcopy(new_item))
         await self._index_entities(auth, new_item)
         return deepcopy(new_item)
 
@@ -269,31 +240,9 @@ class InMemoryGraphStore(GraphStore):
         proposal = await self.get_proposal(auth, request.proposal_id)
         if not proposal:
             raise KeyError(request.proposal_id)
-        proposal_items = {
-            item.id: item
-            for group in [
-                proposal.confirmed,
-                proposal.inferred,
-                proposal.speculative,
-                proposal.unresolved,
-            ]
-            for item in group
-        }
         created: list[MemoryItem] = []
-        for decision in request.decisions:
-            item = proposal_items[decision.proposal_item_id]
-            if decision.decision == ProposalDecision.REJECT:
-                continue
-            metadata = item.proposed_metadata.model_copy(
-                update={
-                    "confidence": item.confidence,
-                    "source_refs": item.evidence_refs,
-                    "id": decision.target_id or item.target_id or f"mem_{uuid4().hex}",
-                }
-            )
-            if decision.decision == ProposalDecision.KEEP_BOTH:
-                metadata = metadata.model_copy(update={"confidence": Confidence.UNRESOLVED})
-            created.append(await self.upsert_item(auth, MemoryItem.create(item.summary, metadata)))
+        for new_item in items_from_apply_request(proposal, request):
+            created.append(await self.upsert_item(auth, new_item))
         return created
 
     async def _index_entities(self, auth: AuthContext, item: MemoryItem) -> None:
@@ -315,6 +264,109 @@ def _scope(auth: AuthContext) -> tuple[str, str]:
 def _slug(value: str) -> str:
     slug = "".join(char.lower() if char.isalnum() else "-" for char in value).strip("-")
     return slug or "category"
+
+
+def build_profile_from_answers(answers: OnboardingAnswers) -> Profile:
+    """Derive a Profile from onboarding answers. Shared by all graph backends."""
+    categories = answers.categories or [
+        Category(id=_slug(name), label=name, default_privacy="internal")
+        for name in answers.what_to_store
+    ]
+    if not categories:
+        categories = [
+            Category(id="profile", label="Profile"),
+            Category(id="projects", label="Projects"),
+            Category(id="trackers", label="Trackers"),
+        ]
+    return Profile(
+        goals=answers.goals,
+        categories=categories,
+        tone=answers.tone,
+        preferences=answers.preferences,
+        privacy_rules=answers.privacy_rules,
+        update_policy=answers.update_policy,
+    )
+
+
+def prepare_upsert(current: MemoryItem | None, incoming: MemoryItem) -> MemoryItem | None:
+    """Return the item to persist, or None when it is identical to the current version.
+
+    When an incoming item reuses or regresses the stored version number, bump it so
+    history stays monotonic. Shared by all graph backends.
+    """
+    if current and current.content == incoming.content and current.metadata == incoming.metadata:
+        return None
+    if current and incoming.metadata.version <= current.metadata.version:
+        incoming = incoming.model_copy(
+            update={
+                "metadata": incoming.metadata.model_copy(
+                    update={"version": current.metadata.version + 1}
+                )
+            }
+        )
+    return incoming
+
+
+def build_updated_item(
+    current: MemoryItem, content: str, metadata_patch: dict[str, object] | None
+) -> tuple[MemoryItem, MemoryItem]:
+    """Return (superseded snapshot, new current item) for an update. Backend-agnostic."""
+    superseded = current.model_copy(
+        update={
+            "metadata": current.metadata.model_copy(
+                update={"version_status": VersionStatus.SUPERSEDED}
+            )
+        }
+    )
+    patch = dict(metadata_patch or {})
+    patch.setdefault("updated", datetime.now(UTC).date())
+    metadata = current.metadata.model_copy(
+        update={
+            **patch,
+            "id": current.id,
+            "version": current.metadata.version + 1,
+            "version_status": VersionStatus.CURRENT,
+        }
+    )
+    new_item = MemoryItem(id=current.id, content=content, metadata=metadata)
+    return superseded, new_item
+
+
+def flatten_proposal(proposal: MemoryProposal) -> dict[str, ProposalItem]:
+    """Index every proposal item by id across all confidence buckets."""
+    return {
+        item.id: item
+        for group in [
+            proposal.confirmed,
+            proposal.inferred,
+            proposal.speculative,
+            proposal.unresolved,
+        ]
+        for item in group
+    }
+
+
+def items_from_apply_request(
+    proposal: MemoryProposal, request: ApplyMemoryUpdateRequest
+) -> list[MemoryItem]:
+    """Build the memory items an apply request should upsert (rejections skipped)."""
+    proposal_items = flatten_proposal(proposal)
+    created: list[MemoryItem] = []
+    for decision in request.decisions:
+        item = proposal_items[decision.proposal_item_id]
+        if decision.decision == ProposalDecision.REJECT:
+            continue
+        metadata = item.proposed_metadata.model_copy(
+            update={
+                "confidence": item.confidence,
+                "source_refs": item.evidence_refs,
+                "id": decision.target_id or item.target_id or f"mem_{uuid4().hex}",
+            }
+        )
+        if decision.decision == ProposalDecision.KEEP_BOTH:
+            metadata = metadata.model_copy(update={"confidence": Confidence.UNRESOLVED})
+        created.append(MemoryItem.create(item.summary, metadata))
+    return created
 
 
 def _matches_filters(item: MemoryItem, filters: RetrievalFilters) -> bool:

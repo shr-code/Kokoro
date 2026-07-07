@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from mcp.server.auth.provider import AccessToken, TokenVerifier
@@ -68,12 +69,24 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
                 required_scopes=["kokoro"],
             ),
         }
+
+    @asynccontextmanager
+    async def lifespan(_server: FastMCP) -> AsyncIterator[AppContainer]:
+        # Create graph constraints (Neo4j) / run startup hooks, then release the driver
+        # on shutdown. No-ops for the in-memory backend.
+        await app_container.graph.initialize()
+        try:
+            yield app_container
+        finally:
+            await app_container.graph.close()
+
     mcp = FastMCP(
         "Kokoro",
         instructions=KOKORO_INSTRUCTIONS,
         json_response=True,
         host="0.0.0.0",
         port=settings.port,
+        lifespan=lifespan,
         **auth_kwargs,
     )
     service = app_container.service

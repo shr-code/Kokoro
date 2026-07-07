@@ -1,5 +1,38 @@
 # Decisions
 
+## 2026-07-07: Neo4j is the sole source of truth (Phase 1)
+
+`Neo4jGraphStore` no longer inherits from `InMemoryGraphStore`; it implements `GraphStore`
+directly with Cypher only and holds no per-process state. This fixes two restart bugs: (a)
+`update_item` crashed with `KeyError` because the inherited in-memory dicts were empty after a
+restart even though the item existed in Neo4j; (b) `get_proposal` read only process memory, so
+`apply_memory_update` failed for proposals staged before a restart. Superseded item versions are
+persisted as `:FactVersion` nodes chained off the current `:Fact` via `PREVIOUS_VERSION`.
+
+Filterable metadata (`type`, `category`, `privacy`, `memory_role`, `confidence`, `tags`,
+`reinforcement_score`, `updated`) is promoted to top-level `:Fact` properties so listing filters
+and pagination (`SKIP`/`LIMIT`) run in Cypher. When a text query is present, scoring stays in
+Python but the fetched set is bounded by `_SCORING_FETCH_CAP` (500 rows) rather than the previous
+unbounded `MATCH ... RETURN`. Uniqueness constraints on `(tenant_id, user_id, id)` for `Fact`,
+`Entity`, `Proposal` and `(tenant_id, user_id)` for `Profile` are created via `initialize()`,
+invoked from the FastMCP lifespan, which also closes the driver on shutdown.
+
+Shared, backend-agnostic logic (profile derivation, upsert version-bump, update supersede,
+proposal flattening/apply) lives in `stores/graph.py` module functions used by both stores, so the
+in-memory backend stays the offline CI backend and the Cypher builders are unit-testable. The
+Neo4j `execute_query` seam is injectable, enabling an offline restart-regression test via a fake
+driver; real Cypher is covered by `@pytest.mark.integration` tests gated on `NEO4J_URI`.
+
+## 2026-07-07: list_memory pagination is post-filter (Phase 1)
+
+`list_items` applies privacy/archive/version filtering *before* it paginates, so the returned page
+and `total` describe the same visible set. `service.list_memory` computes `total`/`next_offset`
+from that post-filter page and no longer re-applies `can_retrieve`, removing the previous
+double-enforcement where privacy filtering ran after slicing (which could make pages overlap or
+undercount). Privacy is still guaranteed: `_effective_graph_filters` forces `include_private=False`
+unless the caller's clearance is `SENSITIVE`, and the store drops private items when
+`include_private` is False.
+
 ## 2026-06-14: Python and FastMCP
 
 Use Python 3.11+ with the official MCP Python SDK, pinned to `mcp>=1.27,<2` because SDK v2 is still alpha.

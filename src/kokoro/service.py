@@ -162,17 +162,15 @@ class KokoroService:
         self, auth: AuthContext, query: str | None, filters: RetrievalFilters
     ) -> ToolResult:
         filters = _effective_graph_filters(auth, filters)
+        # `list_items` filters (privacy/archive/version) before it paginates, so the page
+        # and `total` describe the same visible set. Computing pagination here against the
+        # store's post-filter page keeps successive pages from overlapping or undercounting.
         items, total = await self._graph.list_items(auth, query, filters)
-        visible = [
-            item
-            for item in items
-            if self._privacy_router.can_retrieve(auth, item.metadata, filters.include_private)
-        ]
         next_offset = filters.offset + len(items)
         return ToolResult(
             message="memory page loaded",
             data={
-                "items": [item.model_dump(mode="json") for item in visible],
+                "items": [item.model_dump(mode="json") for item in items],
                 "total": total,
                 "offset": filters.offset,
                 "limit": filters.limit,

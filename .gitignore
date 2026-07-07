@@ -11,3 +11,9 @@ build/
 .env.production
 .DS_Store
 .kokoro/
+
+# Local scratch / analysis notes (kept on disk, out of version control)
+elastiq_final_interview_qna.md
+CLAUDE_CODE_FIX_PROMPT.md
+KOKORO_TECHNICAL_ANALYSIS.md
+docs/SHRUD_KOKORO_ONBOARDING_PROMPT.md
