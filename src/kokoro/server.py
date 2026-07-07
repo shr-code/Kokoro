@@ -63,7 +63,7 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
         auth_kwargs = {
             "token_verifier": KokoroTokenVerifier(app_container),
             "auth": AuthSettings(
-                issuer_url=AnyHttpUrl(settings.clerk_issuer or settings.kokoro_public_url),
+                issuer_url=AnyHttpUrl(settings.kokoro_public_url),
                 resource_server_url=AnyHttpUrl(settings.kokoro_public_url),
                 required_scopes=["kokoro"],
             ),

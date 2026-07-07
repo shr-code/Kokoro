@@ -2,11 +2,11 @@
 
 ## Auth
 
-HTTP deployments validate Clerk-issued JWTs through JWKS, issuer, audience, expiry, and authorized-party checks. Stdio local development can use `EnvAuthProvider`; do not use env auth in hosted production.
+HTTP deployments validate a static Kokoro bearer secret and keep `CLERK_SECRET_KEY` server-side to confirm the configured Clerk admin user exists. Stdio local development can use `EnvAuthProvider`; do not use env auth in hosted production.
 
 ## Tenant Isolation
 
-The server derives `tenant_id`, `user_id`, and Pinecone namespace from the authenticated token. Clients never choose their own scope. Neo4j queries are parameterized with tenant and user.
+The server derives `tenant_id`, `user_id`, and Pinecone namespace from server-side config after the bearer secret is accepted. Clients never choose their own scope. Neo4j queries are parameterized with tenant and user.
 
 ## Privacy Routing
 
@@ -20,7 +20,7 @@ Privacy routing runs before egress:
 
 ## Secrets
 
-Do not commit secrets. In Cloud Run, inject API keys and connection strings from Secret Manager into environment variables.
+Do not commit secrets. In Cloud Run, inject API keys, `CLERK_SECRET_KEY`, `KOKORO_MCP_SHARED_SECRET`, and connection strings from Secret Manager into environment variables.
 
 ## Right To Erasure
 

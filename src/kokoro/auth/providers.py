@@ -1,11 +1,9 @@
 from __future__ import annotations
 
-import time
+import hmac
 from abc import ABC, abstractmethod
-from typing import Any
 
-import jwt
-from jwt import PyJWKClient
+import httpx
 
 from kokoro.config import Settings
 from kokoro.models import AuthContext, Privacy
@@ -38,65 +36,48 @@ class EnvAuthProvider(AuthProvider):
 
 class ClerkAuthProvider(AuthProvider):
     def __init__(self, settings: Settings) -> None:
-        if not settings.clerk_issuer:
-            raise ValueError("CLERK_ISSUER is required for Clerk auth")
-        jwks_url = (
-            settings.clerk_jwks_url or f"{settings.clerk_issuer.rstrip('/')}/.well-known/jwks.json"
-        )
-        self._issuer = settings.clerk_issuer
-        self._audience = settings.clerk_audience
-        self._authorized_parties = settings.authorized_parties
-        self._jwks_client = PyJWKClient(jwks_url)
+        if not settings.clerk_secret_key:
+            raise ValueError("CLERK_SECRET_KEY is required for Clerk auth")
+        if not settings.kokoro_mcp_shared_secret:
+            raise ValueError("KOKORO_MCP_SHARED_SECRET is required for Clerk auth")
+        if not settings.kokoro_clerk_user_id:
+            raise ValueError("KOKORO_CLERK_USER_ID is required for Clerk auth")
+        self._clerk_secret_key = settings.clerk_secret_key
+        self._shared_secret = settings.kokoro_mcp_shared_secret
+        self._user_id = settings.kokoro_clerk_user_id
+        self._tenant_id = settings.kokoro_clerk_tenant_id or settings.kokoro_clerk_user_id
+        self._api_base_url = settings.clerk_api_base_url.rstrip("/")
 
     async def authenticate(self, bearer_token: str | None) -> AuthContext:
-        if not bearer_token:
-            raise AuthError("Missing bearer token")
-        token = bearer_token.removeprefix("Bearer ").strip()
-        try:
-            signing_key = self._jwks_client.get_signing_key_from_jwt(token)
-            decoded: dict[str, Any] = jwt.decode(
-                token,
-                signing_key.key,
-                algorithms=["RS256", "RS512", "ES256"],
-                issuer=self._issuer,
-                audience=self._audience,
-                options={"verify_aud": self._audience is not None},
-            )
-        except jwt.PyJWTError as exc:
-            raise AuthError("Invalid Clerk token") from exc
-
-        if decoded.get("exp") and int(decoded["exp"]) < int(time.time()):
-            raise AuthError("Expired Clerk token")
-
-        azp = decoded.get("azp")
-        if self._authorized_parties and azp and azp not in self._authorized_parties:
-            raise AuthError("Token authorized party is not allowed")
-
-        if decoded.get("sts") == "pending":
-            raise AuthError("Clerk organization status is pending")
-
-        user_id = decoded.get("sub")
-        if not user_id:
-            raise AuthError("Clerk token is missing sub")
-
-        tenant_id = decoded.get("org_id") or decoded.get("o", {}).get("id") or user_id
-        roles = _coerce_claim_list(decoded.get("roles") or decoded.get("org_role"))
-        scopes = _coerce_claim_list(decoded.get("scope") or decoded.get("scopes"))
-        clearance = Privacy.SENSITIVE if "admin" in roles else Privacy.INTERNAL
+        token = _extract_bearer_token(bearer_token)
+        if not hmac.compare_digest(token, self._shared_secret):
+            raise AuthError("Invalid bearer token")
+        await self._ensure_clerk_user_exists()
         return AuthContext(
-            user_id=str(user_id),
-            tenant_id=str(tenant_id),
-            roles=roles,
-            scopes=scopes,
-            clearance=clearance,
-            token_id=decoded.get("sid") or decoded.get("jti"),
-            expires_at=decoded.get("exp"),
+            user_id=self._user_id,
+            tenant_id=self._tenant_id,
+            roles=["admin"],
+            scopes=["kokoro", "kokoro:read", "kokoro:write"],
+            clearance=Privacy.SENSITIVE,
         )
 
+    async def _ensure_clerk_user_exists(self) -> None:
+        url = f"{self._api_base_url}/users/{self._user_id}"
+        headers = {"Authorization": f"Bearer {self._clerk_secret_key}"}
+        try:
+            async with httpx.AsyncClient(timeout=10.0) as client:
+                response = await client.get(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise AuthError("Unable to validate Clerk user") from exc
 
-def _coerce_claim_list(value: Any) -> list[str]:
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [part for part in value.replace(",", " ").split() if part]
-    return [str(part) for part in value]
+        if not 200 <= response.status_code < 300:
+            raise AuthError("Unable to validate Clerk user")
+
+
+def _extract_bearer_token(bearer_token: str | None) -> str:
+    if not bearer_token:
+        raise AuthError("Missing bearer token")
+    token = bearer_token.removeprefix("Bearer ").strip()
+    if not token:
+        raise AuthError("Missing bearer token")
+    return token

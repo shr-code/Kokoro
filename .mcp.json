@@ -1,13 +1,10 @@
 {
   "mcpServers": {
     "kokoro": {
-      "command": "/Users/sachin/Documents/workspace/Kokoro/.venv/bin/python",
-      "args": ["-m", "kokoro.server", "--transport", "stdio"],
-      "env": {
-        "KOKORO_ENV": "local",
-        "KOKORO_AUTH_PROVIDER": "env",
-        "KOKORO_STORE_BACKEND": "neo4j",
-        "KOKORO_PRIVATE_VECTOR_STRATEGY": "graph_only"
+      "type": "http",
+      "url": "https://kokoro-spey3ajv6q-uc.a.run.app/mcp",
+      "headers": {
+        "Authorization": "Bearer ${KOKORO_MCP_TOKEN}"
       }
     }
   }

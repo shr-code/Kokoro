@@ -36,7 +36,9 @@ gcloud run deploy kokoro \
   --set-env-vars KOKORO_TRANSPORT=streamable-http,KOKORO_AUTH_PROVIDER=clerk,KOKORO_STORE_BACKEND=neo4j,KOKORO_PRIVATE_VECTOR_STRATEGY=hosted
 ```
 
-Inject Clerk, Neo4j, Pinecone, OpenAI, and Groq credentials from Secret Manager. For MCP clients that cannot use Google IAM, expose Cloud Run with `--allow-unauthenticated` and rely on Kokoro's Clerk bearer-token validation.
+Inject `CLERK_SECRET_KEY`, `KOKORO_MCP_SHARED_SECRET`, Neo4j, Pinecone, OpenAI, and Groq credentials from Secret Manager. For MCP clients that cannot use Google IAM, expose Cloud Run with `--allow-unauthenticated` and rely on Kokoro's static bearer-secret validation.
+
+For production MCP clients, set `KOKORO_MCP_TOKEN` to the same random value stored as `KOKORO_MCP_SHARED_SECRET`. Kokoro maps that secret to the configured Clerk admin user on the server.
 
 ## AWS Mapping
 

@@ -1,12 +1,12 @@
 # Cloud Run Deployment
 
-Kokoro runs on Cloud Run as a public MCP endpoint protected by Clerk bearer-token auth. Neo4j is the canonical store and Pinecone is the hosted vector store.
+Kokoro runs on Cloud Run as a public MCP endpoint protected by a static Kokoro bearer secret. Kokoro keeps `CLERK_SECRET_KEY` server-side and uses it to validate the configured Clerk admin user. Neo4j is the canonical store and Pinecone is the hosted vector store.
 
 ## Prerequisites
 
 - Google Cloud SDK installed and authenticated.
 - A GCP project with billing enabled.
-- Clerk issuer/audience details.
+- Clerk secret key and the Clerk user ID Kokoro should run as.
 - Neo4j Aura credentials.
 - Pinecone API key.
 - OpenAI API key for embeddings.
@@ -22,10 +22,10 @@ export REGION="us-central1"
 export SERVICE="kokoro"
 export REPO="kokoro"
 
-export CLERK_ISSUER="https://..."
-export CLERK_AUDIENCE="..."
-export CLERK_JWKS_URL="https://.../.well-known/jwks.json"
-export CLERK_AUTHORIZED_PARTIES="..."
+export CLERK_SECRET_KEY="sk_live_..."
+export KOKORO_MCP_SHARED_SECRET="$(openssl rand -base64 32)"
+export KOKORO_CLERK_USER_ID="user_..."
+export KOKORO_CLERK_TENANT_ID="user_..."
 
 export NEO4J_URI="neo4j+s://..."
 export NEO4J_USER="..."
@@ -70,6 +70,8 @@ KOKORO_PRIVATE_VECTOR_STRATEGY=hosted
 
 ## MCP Client
 
+For production, set `KOKORO_MCP_TOKEN` to the static `KOKORO_MCP_SHARED_SECRET` stored in Secret Manager. There is no browser token portal in this simplified v1 flow.
+
 Use:
 
 ```json
@@ -86,11 +88,11 @@ Use:
 }
 ```
 
-`KOKORO_MCP_TOKEN` must be a Clerk JWT for the user/organization namespace you want Kokoro to read and write.
+`KOKORO_MCP_TOKEN` is not a Clerk JWT. It is the random Kokoro shared secret. Kokoro maps it to `KOKORO_CLERK_USER_ID` and optional `KOKORO_CLERK_TENANT_ID` after confirming the user exists through Clerk's Backend API.
 
 ## Important Namespace Note
 
-Local env-auth memories live under `local-tenant:local-user` unless overridden. Hosted Clerk auth reads from `tenant_id = org_id or user_id` and `user_id = Clerk sub`, so local data will not automatically appear in Cloud Run.
+Local env-auth memories live under `local-tenant:local-user` unless overridden. Hosted Clerk auth reads from `tenant_id = KOKORO_CLERK_TENANT_ID or KOKORO_CLERK_USER_ID` and `user_id = KOKORO_CLERK_USER_ID`, so local data will not automatically appear in Cloud Run.
 
 To reindex existing records after they exist in the target namespace:
 
@@ -98,8 +100,8 @@ To reindex existing records after they exist in the target namespace:
 KOKORO_AUTH_PROVIDER=env \
 KOKORO_STORE_BACKEND=neo4j \
 KOKORO_PRIVATE_VECTOR_STRATEGY=hosted \
-KOKORO_LOCAL_USER_ID="<clerk-sub>" \
-KOKORO_LOCAL_TENANT_ID="<clerk-org-id-or-sub>" \
+KOKORO_LOCAL_USER_ID="<kokoro-clerk-user-id>" \
+KOKORO_LOCAL_TENANT_ID="<kokoro-clerk-tenant-id-or-user-id>" \
 uv run python scripts/reindex_vectors.py \
   --include-private \
   --confirm-hosted-private \
@@ -109,6 +111,7 @@ uv run python scripts/reindex_vectors.py \
 ## Smoke Checks
 
 - Unauthenticated request to `/mcp` should fail Kokoro auth.
-- Authenticated Clerk request should run `ping`.
-- `list_memory` with `include_private=true` should show records for the Clerk namespace.
+- Request with the wrong static bearer token should fail Kokoro auth.
+- Request with the correct static bearer token should run `ping`.
+- `list_memory` with `include_private=true` should show records for the configured Clerk namespace.
 - A private semantic query should retrieve private source item IDs while reporting no hosted LLM synthesis.

@@ -42,10 +42,11 @@ class Settings(BaseSettings):
     kokoro_public_url: str = "http://localhost:8000"
     port: int = Field(default=8000, validation_alias="PORT")
 
-    clerk_issuer: str | None = None
-    clerk_audience: str | None = None
-    clerk_jwks_url: str | None = None
-    clerk_authorized_parties: str | None = None
+    clerk_secret_key: str | None = None
+    clerk_api_base_url: str = "https://api.clerk.com/v1"
+    kokoro_mcp_shared_secret: str | None = None
+    kokoro_clerk_user_id: str | None = None
+    kokoro_clerk_tenant_id: str | None = None
 
     neo4j_uri: str | None = None
     neo4j_user: str | None = None
@@ -65,14 +66,6 @@ class Settings(BaseSettings):
     groq_model: str = "llama-3.1-8b-instant"
 
     rate_limit_per_minute: int = 120
-
-    @property
-    def authorized_parties(self) -> list[str]:
-        if not self.clerk_authorized_parties:
-            return []
-        return [
-            party.strip() for party in self.clerk_authorized_parties.split(",") if party.strip()
-        ]
 
     @property
     def public_mcp_url(self) -> AnyHttpUrl | None:
