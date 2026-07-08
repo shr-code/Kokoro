@@ -10,6 +10,8 @@ from mcp.server.auth.provider import AccessToken, TokenVerifier
 from mcp.server.auth.settings import AuthSettings
 from mcp.server.fastmcp import FastMCP
 from pydantic import AnyHttpUrl
+from starlette.requests import Request
+from starlette.responses import JSONResponse
 
 from kokoro import __version__
 from kokoro.app import AppContainer, build_container
@@ -76,6 +78,7 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
             yield app_container
         finally:
             await app_container.graph.close()
+            await app_container.auth_provider.aclose()
 
     mcp = FastMCP(
         "Kokoro",
@@ -89,6 +92,10 @@ def create_mcp(container: AppContainer | None = None) -> FastMCP:
     # FastMCP does not expose a version kwarg; set it on the underlying server so the MCP
     # initialize response advertises the package version.
     mcp._mcp_server.version = __version__
+
+    @mcp.custom_route("/healthz", methods=["GET"])  # type: ignore[untyped-decorator]
+    async def healthz(_request: Request) -> JSONResponse:
+        return JSONResponse({"status": "ok", "version": __version__})
 
     service = app_container.service
     memory_tools.register(mcp, service)

@@ -15,4 +15,11 @@ jobs:
       - run: uv run ruff check .
       - run: uv run black --check .
       - run: uv run mypy src
-      - run: uv run pytest
+      - run: uv run pytest --cov=kokoro --cov-report=term-missing --cov-report=xml
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build image
+        run: docker build -t kokoro:ci .

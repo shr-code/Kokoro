@@ -7,6 +7,10 @@ spec:
     metadata:
       annotations:
         autoscaling.knative.dev/minScale: "0"
+        # Pin to a single instance while the in-process rate limiter and vocabulary cache
+        # are per-instance. Remove once statelessness across instances is confirmed
+        # (shared rate-limit store / stateless caches) so the service can scale out.
+        autoscaling.knative.dev/maxScale: "1"
     spec:
       serviceAccountName: kokoro-runtime
       containers:

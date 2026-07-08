@@ -42,7 +42,10 @@ class OpenAIEmbeddingProvider(EmbeddingProvider):
             raise ValueError("OPENAI_API_KEY is required for OpenAI embeddings")
         from openai import AsyncOpenAI
 
-        self._client = AsyncOpenAI(api_key=settings.openai_api_key)
+        self._client = AsyncOpenAI(
+            api_key=settings.openai_api_key,
+            timeout=settings.kokoro_external_timeout_seconds,
+        )
         self._model = settings.openai_embedding_model
         self.dimensions = settings.openai_embedding_dimensions
 

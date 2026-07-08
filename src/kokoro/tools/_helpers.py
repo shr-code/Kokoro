@@ -50,6 +50,10 @@ def bearer_from_context(ctx: Any) -> str | None:
 async def run_authed(
     service: KokoroService, ctx: Any, handler: Callable[[AuthContext], Awaitable[T]]
 ) -> T:
-    """Authenticate the caller from the request context and run a service call."""
+    """Authenticate the caller, enforce the rate limit, then run a service call.
+
+    A rate-limit breach raises RateLimitError, which FastMCP surfaces as a tool error.
+    """
     auth = await service.auth(bearer_from_context(ctx))
+    service.check_rate_limit(auth)
     return await handler(auth)

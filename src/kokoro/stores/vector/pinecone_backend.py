@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from kokoro.config import Settings
 from kokoro.models import AuthContext, RetrievalFilters, VectorRecord
 from kokoro.stores.vector.base import VectorBackend
@@ -32,7 +34,9 @@ class PineconeBackend(VectorBackend):
         self, auth: AuthContext, record: VectorRecord, namespace: str | None = None
     ) -> None:
         ns = namespace or auth.namespace
-        self._index.upsert(
+        # The gRPC client is synchronous; offload to a thread so it doesn't block the loop.
+        await asyncio.to_thread(
+            self._index.upsert,
             vectors=[
                 {
                     "id": record.id,
@@ -51,7 +55,8 @@ class PineconeBackend(VectorBackend):
         namespace: str | None = None,
     ) -> list[VectorRecord]:
         ns = namespace or auth.namespace
-        response = self._index.query(
+        response = await asyncio.to_thread(
+            self._index.query,
             namespace=ns,
             vector=vector,
             top_k=filters.limit,
@@ -75,7 +80,7 @@ class PineconeBackend(VectorBackend):
 
     async def delete(self, auth: AuthContext, item_id: str, namespace: str | None = None) -> None:
         ns = namespace or auth.namespace
-        self._index.delete(ids=[item_id], namespace=ns)
+        await asyncio.to_thread(self._index.delete, ids=[item_id], namespace=ns)
 
 
 def _pinecone_filter(auth: AuthContext, filters: RetrievalFilters) -> dict[str, object]:

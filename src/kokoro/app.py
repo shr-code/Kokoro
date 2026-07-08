@@ -11,6 +11,7 @@ from kokoro.llm import ExtractiveLLMProvider, GroqLLMProvider, LLMProvider
 from kokoro.logging_config import configure_logging
 from kokoro.memory import MemoryUpdateLoop
 from kokoro.privacy import PrivacyRouter
+from kokoro.ratelimit import RateLimiter
 from kokoro.retrieval import RetrievalOrchestrator
 from kokoro.service import KokoroService
 from kokoro.stores import GraphStore, InMemoryGraphStore, Neo4jGraphStore
@@ -108,6 +109,8 @@ def build_container(settings: Settings | None = None) -> AppContainer:
         update_loop=update_loop,
         ingestion_adapter=ManualIngestionAdapter(),
         vocabulary=vocabulary,
+        rate_limiter=RateLimiter(resolved.rate_limit_per_minute),
+        max_content_chars=resolved.kokoro_max_content_chars,
     )
     logger.info(
         "container ready env=%s strict=%s store=%s vector_strategy=%s auth=%s "

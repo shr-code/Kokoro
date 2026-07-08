@@ -1,12 +1,18 @@
 from __future__ import annotations
 
+import hashlib
 import hmac
+import time
 from abc import ABC, abstractmethod
 
 import httpx
 
 from kokoro.config import Settings
 from kokoro.models import AuthContext, Privacy
+
+# TTL (seconds) for cached successful Clerk verifications, keyed by token hash. Avoids a
+# Clerk HTTP round-trip on every tool call for the same token.
+_VERIFY_CACHE_TTL = 300.0
 
 
 class AuthError(Exception):
@@ -17,6 +23,10 @@ class AuthProvider(ABC):
     @abstractmethod
     async def authenticate(self, bearer_token: str | None) -> AuthContext:
         """Validate credentials and return tenant-scoped identity."""
+
+    async def aclose(self) -> None:
+        """Release any provider-held resources (e.g. HTTP clients). No-op by default."""
+        return None
 
 
 class EnvAuthProvider(AuthProvider):
@@ -48,12 +58,20 @@ class ClerkAuthProvider(AuthProvider):
         self._tenant_id = settings.kokoro_clerk_tenant_id or settings.kokoro_clerk_user_id
         self._api_base_url = settings.clerk_api_base_url.rstrip("/")
         self._clearance = settings.kokoro_clerk_clearance
+        # One shared client for the provider's lifetime (closed on shutdown), not one per call.
+        self._client = httpx.AsyncClient(timeout=settings.kokoro_external_timeout_seconds)
+        self._verified: dict[str, float] = {}
 
     async def authenticate(self, bearer_token: str | None) -> AuthContext:
         token = _extract_bearer_token(bearer_token)
         if not hmac.compare_digest(token, self._shared_secret):
             raise AuthError("Invalid bearer token")
-        await self._ensure_clerk_user_exists()
+        key = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        expiry = self._verified.get(key)
+        now = time.monotonic()
+        if expiry is None or expiry < now:
+            await self._ensure_clerk_user_exists()
+            self._verified[key] = now + _VERIFY_CACHE_TTL
         return AuthContext(
             user_id=self._user_id,
             tenant_id=self._tenant_id,
@@ -66,13 +84,15 @@ class ClerkAuthProvider(AuthProvider):
         url = f"{self._api_base_url}/users/{self._user_id}"
         headers = {"Authorization": f"Bearer {self._clerk_secret_key}"}
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
-                response = await client.get(url, headers=headers)
+            response = await self._client.get(url, headers=headers)
         except httpx.HTTPError as exc:
             raise AuthError("Unable to validate Clerk user") from exc
 
         if not 200 <= response.status_code < 300:
             raise AuthError("Unable to validate Clerk user")
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
 
 
 def _extract_bearer_token(bearer_token: str | None) -> str:

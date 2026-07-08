@@ -33,6 +33,7 @@ from kokoro.models import (
     VersionStatus,
 )
 from kokoro.privacy import PrivacyRouter
+from kokoro.ratelimit import RateLimiter
 from kokoro.retrieval import RetrievalOrchestrator
 from kokoro.stores import GraphStore
 from kokoro.stores.vector import VectorBackend
@@ -44,11 +45,15 @@ logger = logging.getLogger("kokoro.service")
 # mcp Context.report_progress so tools can pass it straight through.
 ProgressFn = Callable[[float, float | None, str], Awaitable[None]]
 
+# Number of texts embedded per external call during batch reindex/migration.
+_EMBED_BATCH_SIZE = 64
+
 # Tool error-model codes. Domain errors are returned as ToolResult(ok=False, ...) with one of
 # these codes in data["error_code"]; exceptions are reserved for programming/infra failures.
 _NOT_FOUND = "not_found"
 _INVALID_REQUEST = "invalid_request"
 _CONFIRMATION_REQUIRED = "confirmation_required"
+_TOO_LARGE = "too_large"
 
 
 def _not_found(item_id: str, *, kind: str = "context") -> ToolResult:
@@ -73,6 +78,8 @@ class KokoroService:
         update_loop: MemoryUpdateLoop,
         ingestion_adapter: IngestionAdapter,
         vocabulary: VocabularyCache,
+        rate_limiter: RateLimiter,
+        max_content_chars: int,
     ) -> None:
         self._auth_provider = auth_provider
         self._graph = graph
@@ -85,9 +92,28 @@ class KokoroService:
         self._update_loop = update_loop
         self._ingestion_adapter = ingestion_adapter
         self._vocabulary = vocabulary
+        self._rate_limiter = rate_limiter
+        self._max_content_chars = max_content_chars
 
     async def auth(self, bearer_token: str | None = None) -> AuthContext:
         return await self._auth_provider.authenticate(bearer_token)
+
+    def check_rate_limit(self, auth: AuthContext) -> None:
+        """Enforce the per-caller request budget. Raises RateLimitError when exceeded."""
+        self._rate_limiter.check(auth.namespace)
+
+    def _reject_if_too_large(self, content: str) -> ToolResult | None:
+        if len(content) <= self._max_content_chars:
+            return None
+        return ToolResult(
+            ok=False,
+            message="content exceeds the maximum allowed size",
+            data={
+                "error_code": _TOO_LARGE,
+                "chars": len(content),
+                "max_chars": self._max_content_chars,
+            },
+        )
 
     async def ping(self) -> ToolResult:
         return ToolResult(message="kokoro is awake", data={"service": "kokoro"})
@@ -128,6 +154,9 @@ class KokoroService:
         )
 
     async def store_context(self, auth: AuthContext, request: StoreContextRequest) -> ToolResult:
+        too_large = self._reject_if_too_large(request.content)
+        if too_large is not None:
+            return too_large
         vocabulary = await self._vocabulary.get(auth)
         metadata = normalize_metadata(request.content, request.metadata, vocabulary)
         item = MemoryItem.create(request.content, metadata)
@@ -255,6 +284,9 @@ class KokoroService:
         request: IngestConversationRequest,
         progress: ProgressFn | None = None,
     ) -> ToolResult:
+        too_large = self._reject_if_too_large(request.source)
+        if too_large is not None:
+            return too_large
         candidates = await self._ingestion_adapter.parse(request.source, request.source_system)
         total = len(candidates)
         proposals = []
@@ -320,7 +352,7 @@ class KokoroService:
         scan_filters = filters or RetrievalFilters(include_private=True, limit=50)
         scan_filters = _effective_graph_filters(auth, scan_filters)
         counts: dict[str, int] = {}
-        indexed_ids: list[str] = []
+        to_index: list[tuple[MemoryItem, str]] = []
         offset = scan_filters.offset
         total = 0
         while True:
@@ -347,16 +379,18 @@ class KokoroService:
                         data={"error_code": _CONFIRMATION_REQUIRED, "id": item.id},
                     )
                 counts[decision.destination] = counts.get(decision.destination, 0) + 1
-                if not dry_run:
-                    await self._hosted_vectors.delete(auth, item.id)
-                    await self._local_vectors.delete(auth, item.id)
-                    await self._index_item(auth, item)
-                    indexed_ids.append(item.id)
+                if not dry_run and decision.destination in {
+                    RouteDestination.HOSTED,
+                    RouteDestination.LOCAL,
+                }:
+                    to_index.append((item, decision.destination))
             offset += len(items)
             if progress is not None:
                 await progress(min(offset, total), total, f"scanned {min(offset, total)}/{total}")
             if offset >= total:
                 break
+
+        indexed_ids = [] if dry_run else await self._batch_reindex(auth, to_index)
         return ToolResult(
             message="vector reindex dry run complete" if dry_run else "vector reindex complete",
             data={
@@ -366,6 +400,38 @@ class KokoroService:
                 "indexed_ids": indexed_ids,
             },
         )
+
+    async def _batch_reindex(
+        self, auth: AuthContext, entries: list[tuple[MemoryItem, str]]
+    ) -> list[str]:
+        """Re-embed and upsert items in batches (embeddings are the expensive external call)."""
+        for item, _destination in entries:
+            await self._hosted_vectors.delete(auth, item.id)
+            await self._local_vectors.delete(auth, item.id)
+        hosted = [item for item, dest in entries if dest == RouteDestination.HOSTED]
+        local = [item for item, dest in entries if dest == RouteDestination.LOCAL]
+        await self._embed_and_upsert(auth, hosted, self._hosted_embedder, self._hosted_vectors)
+        await self._embed_and_upsert(auth, local, self._local_embedder, self._local_vectors)
+        return [item.id for item, _ in entries]
+
+    async def _embed_and_upsert(
+        self,
+        auth: AuthContext,
+        items: list[MemoryItem],
+        embedder: EmbeddingProvider,
+        backend: VectorBackend,
+    ) -> None:
+        for start in range(0, len(items), _EMBED_BATCH_SIZE):
+            batch = items[start : start + _EMBED_BATCH_SIZE]
+            vectors = await embedder.embed([item.content for item in batch])
+            for item, vector in zip(batch, vectors, strict=True):
+                metadata = _metadata_for_vector(auth, item.metadata)
+                await backend.upsert(
+                    auth,
+                    VectorRecord(
+                        id=item.id, values=vector, metadata=metadata, content=item.content
+                    ),
+                )
 
     async def _index_item(self, auth: AuthContext, item: MemoryItem) -> dict[str, str]:
         decision = self._privacy_router.route_write(item.metadata)

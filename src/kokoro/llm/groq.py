@@ -36,7 +36,10 @@ class GroqLLMProvider(LLMProvider):
             raise ValueError("GROQ_API_KEY is required for Groq synthesis")
         from groq import AsyncGroq
 
-        self._client = AsyncGroq(api_key=settings.groq_api_key)
+        self._client = AsyncGroq(
+            api_key=settings.groq_api_key,
+            timeout=settings.kokoro_external_timeout_seconds,
+        )
         self._model = settings.groq_model
 
     async def synthesize(

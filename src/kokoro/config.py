@@ -78,6 +78,12 @@ class Settings(BaseSettings):
     groq_model: str = "llama-3.1-8b-instant"
 
     rate_limit_per_minute: int = 120
+    # Reject store_context/ingest_conversation content longer than this many characters.
+    kokoro_max_content_chars: int = 100_000
+    # Timeout (seconds) applied to external provider calls (Neo4j/OpenAI/Groq).
+    kokoro_external_timeout_seconds: float = 30.0
+    # If set, FileIngestionAdapter may only read files under this root directory.
+    kokoro_ingest_root: str | None = None
 
     @property
     def public_mcp_url(self) -> AnyHttpUrl | None:

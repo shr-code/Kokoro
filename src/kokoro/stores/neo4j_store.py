@@ -61,9 +61,12 @@ class Neo4jGraphStore(GraphStore):
             return
         if not settings.neo4j_uri or not settings.neo4j_user or not settings.neo4j_password:
             raise ValueError("NEO4J_URI, NEO4J_USER, and NEO4J_PASSWORD are required")
+        timeout = settings.kokoro_external_timeout_seconds
         self._driver = AsyncGraphDatabase.driver(
             settings.neo4j_uri,
             auth=(settings.neo4j_user, settings.neo4j_password),
+            connection_acquisition_timeout=timeout,
+            max_transaction_retry_time=timeout,
         )
 
     async def initialize(self) -> None:

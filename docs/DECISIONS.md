@@ -1,5 +1,31 @@
 # Decisions
 
+## 2026-07-08: Performance and hardening (Phase 6)
+
+Auth: `ClerkAuthProvider` caches successful verifications for 300s keyed by token hash, so the
+Clerk `GET /users/{id}` round-trip is not repeated on every tool call; it shares one
+`httpx.AsyncClient` for its lifetime, closed on shutdown via `AuthProvider.aclose()` in the
+server lifespan. The TTL cache also collapses the double auth path — the transport
+`TokenVerifier` and the per-tool `run_authed` both authenticate, but only the first pays the HTTP
+cost. (Full identity reuse from `mcp.server.auth` is deferred to the Phase 7 JWT work, which
+introduces claim→identity mapping.)
+
+Event loop: the synchronous Pinecone gRPC `upsert`/`query`/`delete` calls are wrapped in
+`asyncio.to_thread` so they no longer block the loop. Explicit timeouts
+(`KOKORO_EXTERNAL_TIMEOUT_SECONDS`, default 30s) are applied to the OpenAI, Groq, and Neo4j
+clients; Neo4j managed transactions already retry transient read failures.
+
+Throughput/limits: `reindex_vectors` (and the migration script, which delegates to it) now embed
+in batches of 64 while `_index_item` stays single. A per-caller in-process sliding-window rate
+limiter enforces `RATE_LIMIT_PER_MINUTE` (breach raises `RateLimitError`, surfaced as a tool
+error); `store_context`/`ingest_conversation` reject content over `KOKORO_MAX_CONTENT_CHARS`
+(default 100k) with `error_code=too_large`. `FileIngestionAdapter` now requires a
+`KOKORO_INGEST_ROOT` and refuses paths outside it (and stays unwired from tools).
+
+Ops: multi-stage, non-root Dockerfile with a `HEALTHCHECK` hitting a new `/healthz` Starlette
+route; `cloudrun.yaml` pins `maxScale: "1"` (commented) while the rate limiter and vocabulary
+cache are per-instance; CI adds a Docker build job and a pytest coverage report.
+
 ## 2026-07-08: MCP protocol quality and server split (Phase 5)
 
 `server.py` is now a thin assembler: tool registrations moved to `kokoro/tools/`

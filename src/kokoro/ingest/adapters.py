@@ -24,7 +24,18 @@ class ManualIngestionAdapter(IngestionAdapter):
 
 
 class FileIngestionAdapter(IngestionAdapter):
+    """Reads a file's contents as an ingestion source.
+
+    Reads are confined to ``ingest_root`` (from ``KOKORO_INGEST_ROOT``). This adapter is not
+    wired into any tool unless that root is configured, preventing arbitrary filesystem reads.
+    """
+
+    def __init__(self, ingest_root: str) -> None:
+        self._root = Path(ingest_root).resolve()
+
     async def parse(self, source: str, source_system: str) -> list[StoreContextRequest]:
-        path = Path(source)
+        path = Path(source).resolve()
+        if path != self._root and self._root not in path.parents:
+            raise ValueError(f"Refusing to read {source!r}: outside KOKORO_INGEST_ROOT")
         content = path.read_text(encoding="utf-8")
         return await ManualIngestionAdapter().parse(content, source_system)
