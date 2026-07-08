@@ -28,6 +28,7 @@ Kokoro exposes:
 - `update_context`
 - `correct_context`
 - `search_memory`
+- `list_memory`
 - `get_entity`
 - `get_related`
 - `propose_memory_update`
@@ -46,4 +47,16 @@ uv run mypy src
 uv run pytest
 ```
 
-Integration tests are marked with `@pytest.mark.integration` and require live Clerk, Neo4j, Pinecone, OpenAI, and Groq credentials.
+Integration tests are marked with `@pytest.mark.integration` and are skipped unless the relevant
+live credentials are configured (e.g. `NEO4J_URI`/`NEO4J_USER`/`NEO4J_PASSWORD` for the Neo4j
+graph-store tests). The default suite runs fully offline against the in-memory/local backends.
+
+## Selected settings
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `KOKORO_LOG_LEVEL` | `INFO` | Log level for the `kokoro` logger namespace. |
+| `KOKORO_STRICT_PROVIDERS` | `false` | When true (or `KOKORO_ENV=production`), missing Pinecone/OpenAI credentials fail at startup instead of falling back to ephemeral local backends. |
+| `KOKORO_AUTO_INCLUDE_PRIVATE` | `false` | Allow query text to broaden retrieval to private scope (SENSITIVE callers only); surfaced as `private_scope_used` on the result. |
+| `KOKORO_CLERK_CLEARANCE` | `sensitive` | Clearance granted to Clerk-authenticated callers. |
+| `RATE_LIMIT_PER_MINUTE` | `120` | Per-token request budget (enforced in Phase 6). |

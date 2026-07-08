@@ -472,13 +472,14 @@ async def test_reindex_vectors_requires_confirmation_for_hosted_private(
         ),
     )
 
-    with pytest.raises(ValueError, match="confirm_hosted_private"):
-        await hosted_private_container.service.reindex_vectors(
-            auth,
-            filters=RetrievalFilters(include_private=True),
-            dry_run=False,
-            confirm_hosted_private=False,
-        )
+    refused = await hosted_private_container.service.reindex_vectors(
+        auth,
+        filters=RetrievalFilters(include_private=True),
+        dry_run=False,
+        confirm_hosted_private=False,
+    )
+    assert refused.ok is False
+    assert refused.data["error_code"] == "confirmation_required"
 
     dry_run = await hosted_private_container.service.reindex_vectors(
         auth,

@@ -39,6 +39,20 @@ from kokoro.vocabulary import VocabularyCache, build_synonym_index
 
 logger = logging.getLogger("kokoro.service")
 
+# Tool error-model codes. Domain errors are returned as ToolResult(ok=False, ...) with one of
+# these codes in data["error_code"]; exceptions are reserved for programming/infra failures.
+_NOT_FOUND = "not_found"
+_INVALID_REQUEST = "invalid_request"
+_CONFIRMATION_REQUIRED = "confirmation_required"
+
+
+def _not_found(item_id: str, *, kind: str = "context") -> ToolResult:
+    return ToolResult(
+        ok=False,
+        message=f"{kind} not found",
+        data={"error_code": _NOT_FOUND, "id": item_id},
+    )
+
 
 class KokoroService:
     def __init__(
@@ -129,7 +143,12 @@ class KokoroService:
         return await self._retrieval.query(auth, query, filters or RetrievalFilters(), mode)
 
     async def update_context(self, auth: AuthContext, request: UpdateContextRequest) -> ToolResult:
-        updated = await self._graph.update_item(auth, request.id, request.content, request.metadata)
+        try:
+            updated = await self._graph.update_item(
+                auth, request.id, request.content, request.metadata
+            )
+        except KeyError:
+            return _not_found(request.id)
         await self._hosted_vectors.delete(auth, request.id)
         await self._local_vectors.delete(auth, request.id)
         vector_status = await self._index_item(auth, updated)
@@ -141,7 +160,7 @@ class KokoroService:
     async def correct_context(self, auth: AuthContext, request: CorrectionRequest) -> ToolResult:
         current = await self._graph.get_item(auth, request.id)
         if current is None:
-            raise KeyError(request.id)
+            return _not_found(request.id)
         patch = {
             "confidence": "confirmed",
             "source_refs": sorted(set(current.metadata.source_refs + request.evidence)),
@@ -214,7 +233,10 @@ class KokoroService:
     async def apply_memory_update(
         self, auth: AuthContext, request: ApplyMemoryUpdateRequest
     ) -> ToolResult:
-        items = await self._update_loop.apply(auth, request)
+        try:
+            items = await self._update_loop.apply(auth, request)
+        except KeyError:
+            return _not_found(request.proposal_id, kind="proposal")
         for item in items:
             await self._index_item(auth, item)
         return ToolResult(
@@ -300,8 +322,12 @@ class KokoroService:
                     and decision.destination == RouteDestination.HOSTED
                     and not confirm_hosted_private
                 ):
-                    raise ValueError(
-                        "Refusing hosted private reindex without confirm_hosted_private=True"
+                    return ToolResult(
+                        ok=False,
+                        message=(
+                            "Refusing hosted private reindex without confirm_hosted_private=True"
+                        ),
+                        data={"error_code": _CONFIRMATION_REQUIRED, "id": item.id},
                     )
                 counts[decision.destination] = counts.get(decision.destination, 0) + 1
                 if not dry_run:

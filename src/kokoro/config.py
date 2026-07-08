@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     kokoro_env: str = "local"
     kokoro_transport: str = "stdio"
     kokoro_log_level: str = "INFO"
+    # When true (or when kokoro_env == "production"), missing hosted provider credentials fail
+    # at startup instead of silently falling back to in-process/ephemeral backends.
+    kokoro_strict_providers: bool = False
     kokoro_store_backend: StoreBackend = StoreBackend.MEMORY
     kokoro_private_vector_strategy: PrivateVectorStrategy = PrivateVectorStrategy.GRAPH_ONLY
     kokoro_auth_provider: AuthProviderName = AuthProviderName.ENV

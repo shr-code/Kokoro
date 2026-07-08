@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -11,6 +12,7 @@ from mcp.server.fastmcp import Context, FastMCP
 from pydantic import AnyHttpUrl
 
 from kokoro.app import AppContainer, build_container
+from kokoro.auth import AuthError
 from kokoro.config import get_settings
 from kokoro.models import (
     AgentName,
@@ -28,7 +30,9 @@ if TYPE_CHECKING:
     FastContext = Context[Any, Any, Any]
 else:
     FastContext = Context
-TransportName = Literal["stdio", "sse", "streamable-http"]
+TransportName = Literal["stdio", "streamable-http"]
+
+logger = logging.getLogger("kokoro.server")
 
 
 KOKORO_INSTRUCTIONS = (
@@ -46,7 +50,11 @@ class KokoroTokenVerifier(TokenVerifier):
     async def verify_token(self, token: str) -> AccessToken | None:
         try:
             auth = await self._container.auth_provider.authenticate(token)
+        except AuthError as exc:
+            logger.info("token verification rejected: %s", exc)
+            return None
         except Exception:
+            logger.exception("unexpected error during token verification")
             return None
         return AccessToken(
             token=token,

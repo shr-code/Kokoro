@@ -1,3 +1,3 @@
-from kokoro.auth.providers import AuthProvider, ClerkAuthProvider, EnvAuthProvider
+from kokoro.auth.providers import AuthError, AuthProvider, ClerkAuthProvider, EnvAuthProvider
 
-__all__ = ["AuthProvider", "ClerkAuthProvider", "EnvAuthProvider"]
+__all__ = ["AuthError", "AuthProvider", "ClerkAuthProvider", "EnvAuthProvider"]

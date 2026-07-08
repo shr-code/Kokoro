@@ -1,5 +1,31 @@
 # Decisions
 
+## 2026-07-08: Logging, tool error model, fail-fast config (Phase 4)
+
+Logging: a single `kokoro` logger namespace configured by `configure_logging(level)` (wired to
+`KOKORO_LOG_LEVEL`) with a `timestamp level logger message` format; callers embed `key=value`
+extras. Only ids/tiers/destinations/counts are logged, never content or secrets. `build_container`
+logs a startup config summary (env, strict, store, vector strategy, auth provider, resolved
+backend types).
+
+Tool error model: service methods no longer raise raw `KeyError`/`ValueError` for domain errors.
+Missing ids/proposals and the hosted-private reindex gate return `ToolResult(ok=False,
+data={"error_code": "not_found" | "invalid_request" | "confirmation_required", ...})`. Exceptions
+are reserved for programming/infra failures. `KokoroTokenVerifier.verify_token` distinguishes
+`AuthError` (logged at info) from unexpected exceptions (logged with traceback), both returning
+`None` so failures don't leak.
+
+Fail-fast providers: when `KOKORO_ENV=production` or `KOKORO_STRICT_PROVIDERS=true`, missing
+Pinecone/OpenAI credentials raise at startup instead of silently degrading to ephemeral local
+backends (the previous silent behavior made "hosted" vectors disappear on restart). Non-production
+logs a WARNING per fallback. Groq stays optional (extractive fallback) in both modes.
+
+Config hygiene: removed `sse` from `server.TransportName`; `.env.example` aligned with `Settings`
+(added `RATE_LIMIT_PER_MINUTE`, `KOKORO_AUTO_INCLUDE_PRIVATE`, `KOKORO_CLERK_CLEARANCE`,
+`KOKORO_STRICT_PROVIDERS`; `KOKORO_AUTH_PROVIDER` default aligned to `env`). The audit's assumed
+orphan `CLERK_ISSUER`/`CLERK_JWKS_URL`/`CLERK_AUTHORIZED_PARTIES` keys did not exist in
+`.env.example`, so nothing was dropped.
+
 ## 2026-07-08: Private read-scope is opt-in, and recorded (Phase 3)
 
 The orchestrator used to silently flip `include_private=True` whenever a query contained a
