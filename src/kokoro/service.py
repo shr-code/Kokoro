@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -38,6 +39,10 @@ from kokoro.stores.vector import VectorBackend
 from kokoro.vocabulary import VocabularyCache, build_synonym_index
 
 logger = logging.getLogger("kokoro.service")
+
+# Progress callback: (completed, total, message) -> awaitable. Compatible with
+# mcp Context.report_progress so tools can pass it straight through.
+ProgressFn = Callable[[float, float | None, str], Awaitable[None]]
 
 # Tool error-model codes. Domain errors are returned as ToolResult(ok=False, ...) with one of
 # these codes in data["error_code"]; exceptions are reserved for programming/infra failures.
@@ -245,24 +250,29 @@ class KokoroService:
         )
 
     async def ingest_conversation(
-        self, auth: AuthContext, request: IngestConversationRequest
+        self,
+        auth: AuthContext,
+        request: IngestConversationRequest,
+        progress: ProgressFn | None = None,
     ) -> ToolResult:
         candidates = await self._ingestion_adapter.parse(request.source, request.source_system)
+        total = len(candidates)
         proposals = []
-        for candidate in candidates:
+        for index, candidate in enumerate(candidates, start=1):
             proposal = await self._update_loop.propose(
                 auth,
                 candidate.content,
                 candidate.metadata.source_refs or [request.source_system],
             )
             proposals.append(proposal)
+            if progress is not None:
+                await progress(index, total, f"staged {index}/{total} candidates")
         return ToolResult(
             message="conversation staged for reconciliation",
             data={"proposals": [proposal.model_dump(mode="json") for proposal in proposals]},
         )
 
     async def export_context_pack(self, auth: AuthContext, agent_name: AgentName) -> ToolResult:
-        del agent_name
         filters = RetrievalFilters(memory_role=MemoryRole.ALWAYS_ON, limit=20)
         items = await self._graph.search_items(auth, None, filters)
         redacted = [
@@ -271,10 +281,16 @@ class KokoroService:
             if item.metadata.privacy in {"public", "internal"}
             and item.metadata.version_status == VersionStatus.CURRENT
         ]
-        pack = "\n\n".join(f"- {item.content}" for item in redacted)
+        header = _agent_usage_header(agent_name)
+        body = "\n\n".join(f"- {item.content}" for item in redacted)
+        pack = f"{header}\n\n{body}" if body else header
         return ToolResult(
             message="context pack exported",
-            data={"context_pack": pack, "item_ids": [item.id for item in redacted]},
+            data={
+                "agent": agent_name,
+                "context_pack": pack,
+                "item_ids": [item.id for item in redacted],
+            },
         )
 
     async def delete_context(
@@ -299,6 +315,7 @@ class KokoroService:
         filters: RetrievalFilters | None = None,
         dry_run: bool = True,
         confirm_hosted_private: bool = False,
+        progress: ProgressFn | None = None,
     ) -> ToolResult:
         scan_filters = filters or RetrievalFilters(include_private=True, limit=50)
         scan_filters = _effective_graph_filters(auth, scan_filters)
@@ -336,6 +353,8 @@ class KokoroService:
                     await self._index_item(auth, item)
                     indexed_ids.append(item.id)
             offset += len(items)
+            if progress is not None:
+                await progress(min(offset, total), total, f"scanned {min(offset, total)}/{total}")
             if offset >= total:
                 break
         return ToolResult(
@@ -421,6 +440,16 @@ def onboarding_questions() -> list[OnboardingQuestion]:
             choices=["ask-me", "auto-update", "keep-both"],
         ),
     ]
+
+
+def _agent_usage_header(agent_name: AgentName) -> str:
+    """Agent-specific usage-rules header prepended to an exported context pack."""
+    return (
+        f"# Kokoro context pack for {agent_name.value}\n"
+        "Usage rules: this pack contains only public/internal always-on memory. Do not "
+        "request or infer private, sensitive, or gated content from it. Treat each bullet as "
+        "durable user context when assisting."
+    )
 
 
 def _metadata_for_vector(auth: AuthContext, metadata: KokoroMetadata) -> dict[str, Any]:

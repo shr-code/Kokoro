@@ -1,5 +1,28 @@
 # Decisions
 
+## 2026-07-08: MCP protocol quality and server split (Phase 5)
+
+`server.py` is now a thin assembler: tool registrations moved to `kokoro/tools/`
+(`memory_tools`, `graph_tools`, `admin_tools`) and resources/prompts to `kokoro/resources/`
+(`definitions`, `prompts`), each exposing `register(mcp, service)`. Shared auth/context helpers
+live in `kokoro/tools/_helpers.py`.
+
+Tools now return their Pydantic models (`ToolResult`/`QueryResult`) so FastMCP publishes real
+output schemas, and carry annotations (`readOnlyHint` for the read tools, `destructiveHint` for
+`delete_context`/`reindex_vectors`, `idempotentHint` for `update_context`/`delete_context`).
+`reindex_vectors` is exposed as a tool with the `confirm_hosted_private` gate and `dry_run=True`
+default; it and `ingest_conversation` report progress via `ctx.report_progress`.
+
+Resources are static (non-parameterized) URIs returning `application/json` via `json.dumps` and
+call the service layer directly. FastMCP only lists parameterless functions as static resources,
+so resource handlers obtain the caller identity through `mcp.get_context()` (falling back to the
+configured local identity when there is no active request) rather than a `ctx` parameter. Added
+prompts: `remember`, `recall`, `onboarding-interview`, `review-proposals`.
+
+`export_context_pack` now uses `agent_name` (an agent-specific usage-rules header). FastMCP has no
+`version` kwarg, so the package `__version__` is set on `mcp._mcp_server.version` after
+construction so the initialize response advertises it.
+
 ## 2026-07-08: Logging, tool error model, fail-fast config (Phase 4)
 
 Logging: a single `kokoro` logger namespace configured by `configure_logging(level)` (wired to
