@@ -1,5 +1,23 @@
 # Decisions
 
+## 2026-07-08: Private read-scope is opt-in, and recorded (Phase 3)
+
+The orchestrator used to silently flip `include_private=True` whenever a query contained a
+keyword marker (for a SENSITIVE-clearance caller). That silent escalation is removed. Escalation
+now requires the new `kokoro_auto_include_private` setting (default **false**) AND a caller who
+already holds SENSITIVE clearance AND a query hit on the profile's `private_query_markers`. When
+the engine escalates, it records `private_scope_used=true` on the `QueryResult` so clients can see
+that private memory was consulted.
+
+Clearance is made meaningful: `EnvAuthProvider` keeps SENSITIVE; `ClerkAuthProvider` derives its
+clearance from the new `KOKORO_CLERK_CLEARANCE` setting (default `sensitive`) so hosted
+deployments can pin callers to a lower tier. `config.py` imports `Privacy` from `models.py` (no
+cycle: models imports nothing from kokoro).
+
+Audit logging (formalized in Phase 4) is added for every write-time privacy routing decision
+(`service._index_item`) and every `include_private` read (`orchestrator.query`), logging
+ids/tiers/destinations/flags only — never memory content.
+
 ## 2026-07-07: Personal vocabulary lives in the profile (Phase 2)
 
 The retrieval engine used to hardcode personal names (specific people) and topics (specific

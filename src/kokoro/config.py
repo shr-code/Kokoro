@@ -6,6 +6,8 @@ from functools import lru_cache
 from pydantic import AnyHttpUrl, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from kokoro.models import Privacy
+
 
 class StoreBackend(StrEnum):
     MEMORY = "memory"
@@ -42,11 +44,18 @@ class Settings(BaseSettings):
     kokoro_public_url: str = "http://localhost:8000"
     port: int = Field(default=8000, validation_alias="PORT")
 
+    # When true, a query whose text contains profile private-query markers is broadened to
+    # include private/sensitive memory (only if the caller already has SENSITIVE clearance).
+    # Default false: private scope must be requested explicitly.
+    kokoro_auto_include_private: bool = False
+
     clerk_secret_key: str | None = None
     clerk_api_base_url: str = "https://api.clerk.com/v1"
     kokoro_mcp_shared_secret: str | None = None
     kokoro_clerk_user_id: str | None = None
     kokoro_clerk_tenant_id: str | None = None
+    # Clearance granted to Clerk-authenticated callers; hosted deployments can pin this lower.
+    kokoro_clerk_clearance: Privacy = Privacy.SENSITIVE
 
     neo4j_uri: str | None = None
     neo4j_user: str | None = None

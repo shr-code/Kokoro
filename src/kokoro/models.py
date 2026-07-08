@@ -294,6 +294,7 @@ class QueryResult(BaseModel):
     items: list[MemoryItem] = Field(default_factory=list)
     triples: list[RelationshipTriple] = Field(default_factory=list)
     synthesized_with_hosted_llm: bool = False
+    private_scope_used: bool = False
 
 
 class VectorRecord(BaseModel):

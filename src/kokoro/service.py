@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime
 from typing import Any
 
@@ -35,6 +36,8 @@ from kokoro.retrieval import RetrievalOrchestrator
 from kokoro.stores import GraphStore
 from kokoro.stores.vector import VectorBackend
 from kokoro.vocabulary import VocabularyCache, build_synonym_index
+
+logger = logging.getLogger("kokoro.service")
 
 
 class KokoroService:
@@ -321,6 +324,15 @@ class KokoroService:
 
     async def _index_item(self, auth: AuthContext, item: MemoryItem) -> dict[str, str]:
         decision = self._privacy_router.route_write(item.metadata)
+        # Audit the routing decision (ids/tiers/destinations only, never content).
+        logger.info(
+            "write route id=%s tenant=%s privacy=%s role=%s destination=%s",
+            item.id,
+            auth.tenant_id,
+            item.metadata.privacy,
+            item.metadata.memory_role,
+            decision.destination,
+        )
         if decision.destination in {RouteDestination.GRAPH_ONLY, RouteDestination.EXCLUDED}:
             return {"destination": decision.destination, "reason": decision.reason}
         metadata = _metadata_for_vector(auth, item.metadata)

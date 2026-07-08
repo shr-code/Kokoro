@@ -47,6 +47,7 @@ class ClerkAuthProvider(AuthProvider):
         self._user_id = settings.kokoro_clerk_user_id
         self._tenant_id = settings.kokoro_clerk_tenant_id or settings.kokoro_clerk_user_id
         self._api_base_url = settings.clerk_api_base_url.rstrip("/")
+        self._clearance = settings.kokoro_clerk_clearance
 
     async def authenticate(self, bearer_token: str | None) -> AuthContext:
         token = _extract_bearer_token(bearer_token)
@@ -58,7 +59,7 @@ class ClerkAuthProvider(AuthProvider):
             tenant_id=self._tenant_id,
             roles=["admin"],
             scopes=["kokoro", "kokoro:read", "kokoro:write"],
-            clearance=Privacy.SENSITIVE,
+            clearance=self._clearance,
         )
 
     async def _ensure_clerk_user_exists(self) -> None:

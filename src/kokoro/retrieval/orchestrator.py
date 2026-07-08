@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 from kokoro.config import PrivateVectorStrategy, Settings
 from kokoro.embeddings import EmbeddingProvider
 from kokoro.llm import LLMProvider
@@ -23,6 +25,8 @@ from kokoro.vocabulary import (
     graph_query_markers,
     private_query_markers,
 )
+
+logger = logging.getLogger("kokoro.retrieval")
 
 
 class RetrievalOrchestrator:
@@ -57,7 +61,14 @@ class RetrievalOrchestrator:
     ) -> QueryResult:
         vocabulary = await self._vocabulary.get(auth)
         synonyms = build_synonym_index(vocabulary)
-        filters = self._effective_filters(auth, query, filters, vocabulary)
+        filters, private_scope_used = self._effective_filters(auth, query, filters, vocabulary)
+        if filters.include_private:
+            logger.info(
+                "read include_private user=%s tenant=%s auto_escalated=%s",
+                auth.user_id,
+                auth.tenant_id,
+                private_scope_used,
+            )
         selected_mode = self._select_mode(query, mode, vocabulary)
         if selected_mode == QueryMode.GRAPH:
             items = await self._graph.search_items(auth, query, filters, synonyms)
@@ -91,6 +102,7 @@ class RetrievalOrchestrator:
             items=items,
             triples=triples,
             synthesized_with_hosted_llm=use_hosted_llm,
+            private_scope_used=private_scope_used,
         )
 
     async def _semantic(
@@ -141,12 +153,20 @@ class RetrievalOrchestrator:
         query: str,
         filters: RetrievalFilters,
         vocabulary: ProfileVocabulary,
-    ) -> RetrievalFilters:
+    ) -> tuple[RetrievalFilters, bool]:
+        """Return effective filters and whether the engine auto-escalated to private scope.
+
+        Escalation happens only when ``kokoro_auto_include_private`` is enabled AND the caller
+        already holds SENSITIVE clearance AND the query text hits a profile private-query
+        marker. Otherwise the caller's explicit ``include_private`` is respected unchanged.
+        """
         if filters.include_private or auth.clearance != Privacy.SENSITIVE:
-            return filters
+            return filters, False
+        if not self._settings.kokoro_auto_include_private:
+            return filters, False
         if _contains_marker(query, private_query_markers(vocabulary)):
-            return filters.model_copy(update={"include_private": True})
-        return filters
+            return filters.model_copy(update={"include_private": True}), True
+        return filters, False
 
     async def _related_for_items(
         self, auth: AuthContext, items: list[MemoryItem]

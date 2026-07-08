@@ -356,8 +356,23 @@ async def test_query_auto_uses_graph_for_favorite_food(container) -> None:
     assert result.synthesized_with_hosted_llm is False
 
 
+def _auto_private_container():
+    return build_container(
+        Settings(
+            kokoro_auth_provider="env",
+            kokoro_store_backend="memory",
+            kokoro_private_vector_strategy="graph_only",
+            kokoro_auto_include_private=True,
+            pinecone_api_key="",
+            openai_api_key="",
+            groq_api_key="",
+        )
+    )
+
+
 @pytest.mark.asyncio
-async def test_personal_query_auto_includes_private_graph_memory(container) -> None:
+async def test_auto_include_private_escalates_when_enabled() -> None:
+    container = _auto_private_container()
     auth = await container.service.auth()
     await container.service.store_context(
         auth,
@@ -379,6 +394,33 @@ async def test_personal_query_auto_includes_private_graph_memory(container) -> N
 
     assert result.mode == "graph"
     assert result.items[0].id == "walking"
+    assert result.private_scope_used is True
+
+
+@pytest.mark.asyncio
+async def test_private_scope_not_used_by_default(container) -> None:
+    """With kokoro_auto_include_private disabled (default), a bare query stays public."""
+    auth = await container.service.auth()
+    await container.service.store_context(
+        auth,
+        StoreContextRequest(
+            content="Shraddha loves to walk up to 7 km when the weather is cool.",
+            metadata=KokoroMetadata(
+                id="walking",
+                privacy=Privacy.PRIVATE,
+                memory_role=MemoryRole.GATED,
+            ),
+        ),
+    )
+
+    result = await container.service.query_context(
+        auth,
+        "does Shraddha like to walk?",
+        RetrievalFilters(),
+    )
+
+    assert result.private_scope_used is False
+    assert result.items == []
 
 
 @pytest.mark.asyncio
